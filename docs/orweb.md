@@ -24,7 +24,7 @@ Stage the image archive, checksum, compose.yaml, compose.orweb.yaml and the
 deploy directory in ~/.local/state/miprism-web/incoming/v0.1.0 on ORWeb. The
 installer verifies the image archive and starts Compose with offline images.
 Build the Runner wheel from the updated CLI checkout for the public installer.
-Stage it beside the image archive as miprism-0.1.0-py3-none-any.whl.
+Stage it beside the image archive as miprism-0.1.1-py3-none-any.whl.
 
     uv build --wheel ../miprism --out-dir .build/runner
 

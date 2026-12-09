@@ -7,9 +7,9 @@ export default function Docs() {
   return <><Heading title="Get started">Run a benchmark locally, publish a frozen snapshot, and explore the results.</Heading>
     <div className="prose">
       <section><h2>Run and pack</h2>
-        <p>Install the <a href="https://118.195.234.214/downloads/miprism-0.1.0-py3-none-any.whl">Community Benchmarks Runner wheel</a> on Linux x86-64 with delegated cgroups v2. BenchExec records CPU affinity, wall time, and memory.</p>
+        <p>Install the <a href="https://118.195.234.214/downloads/miprism-0.1.1-py3-none-any.whl">Community Benchmarks Runner wheel</a> on Linux x86-64 with delegated cgroups v2. BenchExec records CPU affinity, wall time, and memory.</p>
         <pre className="json"><code>{[
-          "uv tool install 'miprism[highs,publish] @ https://118.195.234.214/downloads/miprism-0.1.0-py3-none-any.whl'", "miprism doctor",
+          "uv tool install 'miprism[highs,publish] @ https://118.195.234.214/downloads/miprism-0.1.1-py3-none-any.whl'", "miprism doctor",
           "miprism run --suite smoke --solver highs --threads 1 --no-tui",
           "miprism pack --latest", "miprism validate /path/to/bundle.miprism.zip",
         ].join("\n")}</code></pre>
@@ -19,7 +19,7 @@ export default function Docs() {
         <p>Check the frozen plan, hardware details, native options and results before confirming. The public profile accepts registered models and HiGHS or SCIP runs. Each Bundle enters review. You can withdraw a published snapshot from this service, and earlier recipients may retain copies under the license.</p>
         <p>Upload a public MBP ZIP in <Link href="/contribute">Contribute</Link>, or create a scoped publish token from <Link href="/account">Account</Link> and authenticate the CLI.</p>
         <pre className="json"><code>{[
-          "miprism login --server https://118.195.234.214", "miprism publish --latest", "miprism publication status --latest",
+          "miprism login", "miprism publish --latest", "miprism publication status --latest",
         ].join("\n")}</code></pre>
         <p>Scripts use <code>MIPRISM_PUBLISH_TOKEN</code> and explicitly pass <code>--accept-policy community-policy-v1</code>. Publication limits are 16 MiB compressed, 64 MiB expanded, 10,000 tasks and 20,000 attempts.</p>
       </section>
