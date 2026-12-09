@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(readlink -f /opt/miprism-web/current)"
+deploy_user="$(cat /etc/miprism-web/operator)"
+operator_home="$(getent passwd "$deploy_user" | cut -d: -f6)"
+exec docker compose -p miprism-web --project-directory "$root" \
+  --env-file /etc/miprism-web/runtime.env \
+  --env-file "$operator_home/.config/miprism-web/github.env" \
+  -f "$root/compose.yaml" -f "$root/compose.orweb.yaml" "$@"

@@ -1,0 +1,16 @@
+.git
+.local
+.env*
+**/github.env
+**/*.agekey
+**/*.dump.age
+**/*.miprism.zip
+**/.venv
+**/node_modules
+**/.next
+**/next-env.d.ts
+**/__pycache__
+**/.pytest_cache
+**/test-results
+.build/*
+!.build/wheels

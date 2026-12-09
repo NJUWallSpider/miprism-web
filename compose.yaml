@@ -1,0 +1,78 @@
+x-api-environment: &api-environment
+  MIPRISM_DATABASE_URL: postgresql+psycopg://miprism:${POSTGRES_PASSWORD:-local-miprism}@db:5432/miprism
+  MIPRISM_PUBLIC_ORIGIN: ${MIPRISM_PUBLIC_ORIGIN:-http://127.0.0.1:18080}
+  MIPRISM_SESSION_SECRET: ${MIPRISM_SESSION_SECRET:-local-miprism-session-secret-loopback-only}
+  MIPRISM_GITHUB_CLIENT_ID: ${MIPRISM_GITHUB_CLIENT_ID:-}
+  MIPRISM_GITHUB_CLIENT_SECRET: ${MIPRISM_GITHUB_CLIENT_SECRET:-}
+  MIPRISM_GITHUB_ADMIN_ID: ${MIPRISM_GITHUB_ADMIN_ID:-139349441}
+  MIPRISM_DEV_AUTH: ${MIPRISM_DEV_AUTH:-0}
+  MIPRISM_UPLOADS_ENABLED: ${MIPRISM_UPLOADS_ENABLED:-1}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: miprism
+      POSTGRES_USER: miprism
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-miprism}
+    command: ["postgres", "-c", "shared_buffers=256MB"]
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U miprism -d miprism"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    shm_size: 256mb
+    mem_limit: 2g
+    restart: unless-stopped
+
+  migrate:
+    image: miprism-web-api:${MIPRISM_API_IMAGE_TAG:-${MIPRISM_IMAGE_TAG:-v0.1.0}}
+    environment: *api-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "-ec", "alembic upgrade head && python -m miprism_web.manage seed-catalog"]
+
+  api:
+    image: miprism-web-api:${MIPRISM_API_IMAGE_TAG:-${MIPRISM_IMAGE_TAG:-v0.1.0}}
+    environment: *api-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp:size=280m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 2g
+    pids_limit: 150
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3).read()"]
+      interval: 6s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+
+  web:
+    image: miprism-web-ui:${MIPRISM_UI_IMAGE_TAG:-${MIPRISM_IMAGE_TAG:-v0.1.0}}
+    environment:
+      INTERNAL_API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 1g
+    pids_limit: 100
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/benchmarks').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+volumes:
+  database:
+  caddy_data:
+  caddy_config:

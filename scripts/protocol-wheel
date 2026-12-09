@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+runner="$(cat "$root/contracts/runner.ref")"
+upstream="${MIPRISM_RUNNER_REPOSITORY:-$root/../miprism}"
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/package" "$root/.build/wheels"
+if ! git -C "$upstream" cat-file -e "$runner^{commit}" 2>/dev/null; then
+    upstream="$stage/runner"
+    git init -q "$upstream"
+    git -C "$upstream" fetch --quiet --depth 1 https://github.com/NJUWallSpider/miprism "$runner"
+fi
+git -C "$upstream" archive "$runner" LICENSE src/miprism/__init__.py \
+    src/miprism/protocol src/miprism/data/smoke.json \
+    src/miprism/data/quick-v1.json src/miprism/data/miplib2017-v2.json | tar -x -C "$stage/package"
+cd "$stage/package"
+git apply "$root/contracts/runner-protocol.patch"
+cat > pyproject.toml <<'PYPROJECT'
+[build-system]
+requires = ["hatchling==1.30.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "miprism-protocol"
+version = "1.0.0+g345e581"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.10,<3", "rfc8785==0.1.4"]
+license = "Apache-2.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/miprism"]
+PYPROJECT
+uv build --wheel --out-dir "$root/.build/wheels"

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ $EUID -eq 0 ]] || { echo "Run from an authorized sudo session." >&2; exit 1; }
+source_dir="$(realpath "$1")"
+tag="$2"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9-]+)*$ ]] || exit 2
+operator="$(stat -c %U "$source_dir")"
+operator_home="$(getent passwd "$operator" | cut -d: -f6)"
+destination="/opt/miprism-web/releases/$tag"
+install -d -m 0750 /opt/miprism-web /opt/miprism-web/releases "$destination" "$destination/deploy" /etc/miprism-web
+install -m 0640 "$source_dir/compose.yaml" "$source_dir/compose.orweb.yaml" "$destination/"
+install -m 0640 "$source_dir/deploy/Caddyfile.orweb" "$destination/deploy/"
+install -m 0750 "$source_dir/deploy/compose-orweb" /usr/local/sbin/miprism-compose
+printf '%s\n' "$operator" > /etc/miprism-web/operator
+if [[ ! -s /etc/miprism-web/runtime.env ]]; then
+    {
+        echo "MIPRISM_PUBLIC_IP=118.195.234.214"
+        echo "MIPRISM_PUBLIC_ORIGIN=https://118.195.234.214"
+        echo "MIPRISM_DEV_AUTH=0"
+        echo "MIPRISM_UPLOADS_ENABLED=0"
+        printf 'MIPRISM_IMAGE_TAG=%s\n' "$tag"
+        printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+        printf 'MIPRISM_SESSION_SECRET=%s\n' "$(openssl rand -hex 32)"
+    } > /etc/miprism-web/runtime.env
+fi
+(
+    cd "$source_dir"
+    sha256sum --check images.sha256
+    docker image load --input images.tar.gz
+)
+previous="$(readlink -f /opt/miprism-web/current || true)"
+if [[ -d "$previous" && "$previous" != "$destination" ]]; then
+    ln -sfn "$previous" /opt/miprism-web/previous
+    if [[ -x /usr/local/sbin/miprism-backup ]]; then
+        /usr/local/sbin/miprism-backup
+    fi
+fi
+ln -sfn "$destination" /opt/miprism-web/current
+sed -i "s/^MIPRISM_IMAGE_TAG=.*/MIPRISM_IMAGE_TAG=$tag/" /etc/miprism-web/runtime.env
+/usr/local/sbin/miprism-compose config --quiet
+/usr/local/sbin/miprism-compose up -d --no-build --pull never --wait --wait-timeout 120
+wheel=miprism-0.1.0-py3-none-any.whl
+if [[ -f "$source_dir/$wheel" ]]; then
+    /usr/local/sbin/miprism-compose exec -T caddy sh -ec '
+        mkdir -p /data/runner
+        path="/data/runner/$1"
+        cat > "$path.next"
+        chmod 0644 "$path.next"
+        mv "$path.next" "$path"
+    ' sh "$wheel" < "$source_dir/$wheel"
+fi
+if [[ -s "$source_dir/backup-recipient" ]]; then
+    if ! command -v age >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y age
+    fi
+    install -m 0640 "$source_dir/backup-recipient" /etc/miprism-web/backup-recipient
+    backup_dir="$operator_home/.local/state/miprism-web/backups"
+    install -d -o "$operator" -g "$(id -gn "$operator")" -m 0700 "$backup_dir"
+    install -m 0750 "$source_dir/deploy/backup-orweb" /usr/local/sbin/miprism-backup
+    install -m 0644 "$source_dir/deploy/miprism-backup.service" "$source_dir/deploy/miprism-backup.timer" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now miprism-backup.timer
+    systemctl start miprism-backup.service
+fi

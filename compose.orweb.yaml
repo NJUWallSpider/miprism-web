@@ -1,0 +1,25 @@
+services:
+  migrate:
+    environment:
+      MIPRISM_DEV_AUTH: "0"
+  api:
+    environment:
+      MIPRISM_DEV_AUTH: "0"
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "443:443/tcp"
+    environment:
+      MIPRISM_PUBLIC_IP: ${MIPRISM_PUBLIC_IP:?set the public IP}
+      MIPRISM_ACME_DIRECTORY: ${MIPRISM_ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
+    volumes:
+      - ./deploy/Caddyfile.orweb:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    mem_limit: 400m
+    restart: unless-stopped

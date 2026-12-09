@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+operator="$(cat /etc/miprism-web/operator)"
+operator_home="$(getent passwd "$operator" | cut -d: -f6)"
+directory="$operator_home/.local/state/miprism-web/backups"
+target="$directory/miprism-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+temporary="$(mktemp --tmpdir="$directory" .dump.XXXXXX)"
+trap 'rm -f "$temporary"' EXIT
+/usr/local/sbin/miprism-compose exec -T db pg_dump -Fc -U miprism miprism \
+    | age -R /etc/miprism-web/backup-recipient > "$temporary"
+chown "$operator:$(id -gn "$operator")" "$temporary"
+mv "$temporary" "$target"
+find "$directory" -maxdepth 1 -type f -name 'miprism-*.dump.age' -mtime +21 -delete
+/usr/local/sbin/miprism-compose exec -T api python -m miprism_web.manage cleanup
+printf 'Encrypted snapshot written to %s\n' "$target"

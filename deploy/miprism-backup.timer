@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up miprism Web daily
+
+[Timer]
+OnCalendar=*-*-* 03:05:00 Asia/Shanghai
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,25 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+  migrate:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "127.0.0.1:${MIPRISM_LOCAL_PORT:-18080}:80"
+    volumes:
+      - ./deploy/Caddyfile.local:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped

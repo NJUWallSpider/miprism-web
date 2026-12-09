@@ -1,0 +1,40 @@
+{
+    admin off
+    auto_https disable_redirects
+    default_sni {$MIPRISM_PUBLIC_IP}
+    servers {
+        protocols h1 h2
+    }
+}
+
+https://{$MIPRISM_PUBLIC_IP} {
+    tls {
+        issuer acme {$MIPRISM_ACME_DIRECTORY} {
+            profile shortlived
+            disable_http_challenge
+        }
+    }
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy same-origin
+        X-Frame-Options DENY
+        Content-Security-Policy "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+        -Server
+    }
+    request_body {
+        max_size 16MiB
+    }
+    @api path /api/v1/* /healthz /readyz
+    handle @api {
+        reverse_proxy api:8000
+    }
+    handle /downloads/miprism-0.1.0-py3-none-any.whl {
+        uri strip_prefix /downloads
+        root * /data/runner
+        header Content-Disposition "attachment; filename=miprism-0.1.0-py3-none-any.whl"
+        file_server
+    }
+    handle {
+        reverse_proxy web:3000
+    }
+}
