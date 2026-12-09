@@ -15,11 +15,13 @@ export default async function Experiment({ params, searchParams }: { params: Pro
   const [data, tasks] = await Promise.all([
     detail<ExperimentDetail>(url), detail<PageResult<Task>>(url + "/tasks?page=" + page),
   ]);
+  const suite = data.experiment.custom_suite;
   return <>
     <Link href="/experiments" className="back"><ArrowLeft size={13} />Experiments</Link>
     <Heading title={data.experiment.label || data.experiment.experiment_id}>
       {data.experiment.producer.name} {data.experiment.producer.version} · First published {day(data.first_published)} · Last published {day(data.last_published)}
     </Heading>
+    {suite && <p>Suite <Link href={"/benchmarks?suite=community-" + suite.manifest_digest.slice(7)}>{suite.name}</Link></p>}
     <Tiles items={[
       ["Planned tasks", number(data.planned)], ["Attempted tasks", number(data.attempted)],
       ["Terminal attempts", number(data.attempts)], ["Not attempted", number(data.pending)],

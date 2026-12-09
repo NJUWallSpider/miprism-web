@@ -124,7 +124,11 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
     return <select key={key} name={key} aria-label={label} defaultValue={current} title={label}>
       <option value="">All {label === "CPU" ? label + "s" : label.toLowerCase() + (key === "status" ? "es" : key === "threads" ? "" : "s")}</option>
       {current && !values.some((item) => String(item.value) === current) && <option value={current}>{optionLabel(key, current)}</option>}
-      {values.map(({ value, count }) => <option key={value} value={value}>{optionLabel(key, value)} ({count})</option>)}
+      {values.map(({ value, count, label }) => {
+        const repeated = label && values.some((item) => item.value !== value && item.label === label);
+        const name = repeated ? label + " · " + String(value).slice(10, 18) : label ?? optionLabel(key, value);
+        return <option key={value} value={value}>{name} ({count})</option>;
+      })}
     </select>;
   }
 

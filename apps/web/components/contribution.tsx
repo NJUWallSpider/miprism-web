@@ -6,12 +6,13 @@ import { type FormEvent, useState } from "react";
 import { Fields, Panel, Status } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { body, browserApi } from "@/lib/browser-api";
-import type { Receipt } from "@/lib/types";
+import type { CustomSuite, Receipt } from "@/lib/types";
 
 interface Preview {
   id: string;
   bundle_id: string;
   experiment: string | null;
+  custom_suite?: CustomSuite | null;
   planned: number;
   attempted: number;
   runs: number;
@@ -69,7 +70,8 @@ export function Contribution({ csrf }: { csrf: string }) {
     {message && <p className="notice error" role="alert">{message}</p>}
     {preview && <Panel title="Bundle preview">
       <Fields values={[
-        ["Experiment", preview.experiment], ["Bundle ID", preview.bundle_id], ["ZIP SHA-256", preview.zip_sha256],
+        ["Experiment", preview.experiment], ["Suite", preview.custom_suite?.name ?? null],
+        ["Bundle ID", preview.bundle_id], ["ZIP SHA-256", preview.zip_sha256],
         ["Planned tasks", preview.planned], ["Attempted tasks", preview.attempted], ["Attempts", preview.runs],
         ["Environments", preview.environments], ["Policy", preview.consent_version],
         ["Published fields", "Plan, run results, configuration and environment metadata"],

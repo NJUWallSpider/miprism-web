@@ -131,7 +131,28 @@ def receipt_card(row, origin):
         "published_at": wire_time(row["published_at"]) if row["published_at"] else None,
         "attribution": row["attribution"],
         "consent_version": row["consent_version"],
+        "custom_suite": row.get("custom_suite"),
     }
+
+
+def register_custom_instances(db, instances):
+    members = [
+        {"id": item["instance_id"], "name": item["name"], "size": item["uncompressed_bytes"]}
+        for item in instances
+    ]
+    source = "jsonb_to_recordset(CAST(:members AS jsonb)) AS x(id text, name text, size bigint)"
+    query(db, f"""
+        INSERT INTO catalog_instances (id, name, uncompressed_bytes)
+        SELECT x.id, x.name, x.size FROM {source} ORDER BY x.id ON CONFLICT (id) DO NOTHING
+    """, members=json_text(members))
+    inconsistent = query(db, f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {source} JOIN catalog_instances i ON i.id = x.id
+            WHERE i.uncompressed_bytes <> x.size
+        )
+    """, members=json_text(members)).scalar_one()
+    if inconsistent:
+        raise Problem(422, "instance_size", "An instance size differs from its registered content ID.")
 
 
 def accept(db, owner, projection, raw, public_zip, consent, origin):
@@ -161,6 +182,8 @@ def accept(db, owner, projection, raw, public_zip, consent, origin):
         raise conflict()
     experiment = row["id"] if row else uuid4()
     if row is None:
+        if declaration.get("custom_suite"):
+            register_custom_instances(db, projection["instances"])
         encoded = canonical(declaration)
         query(db, """
             INSERT INTO experiments (id, owner_id, client_id, plan_digest, jcs, payload)

@@ -14,7 +14,7 @@ export default async function Instances({ searchParams }: { searchParams: Promis
   const url = (number: number) => "/instances?" + new URLSearchParams({ page: String(number), q });
   const list = await api<PageResult<Instance>>(url(page));
   return <>
-    <Heading title="Instances">Registered model identities and their published measurements.</Heading>
+    <Heading title="Instances">Catalog and community suite models with their published measurements.</Heading>
     <form className="toolbar"><input name="q" className="search" type="search" aria-label="Search catalog" placeholder="Search names or SHA-256…" defaultValue={q} />
       <Button>Search</Button></form>
     {list.items.length ? <div className="table-wrap"><table className="table"><thead><tr>

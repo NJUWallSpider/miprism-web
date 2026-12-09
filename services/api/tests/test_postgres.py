@@ -9,6 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 from fixtures import private_archive, public_snapshots
 from miprism.protocol.bundle import validate_bundle, write_bundle
+from miprism.protocol.canonical import wire_data
+from miprism.protocol.models import CustomSuite, CustomSuiteExperiment
+from miprism.protocol.policy import custom_suite_digest
 from sqlalchemy.engine import make_url
 
 from miprism_web import catalog, datasets
@@ -152,6 +155,58 @@ def test_publication_permissions_snapshots_and_releases(app, tmp_path):
     assert len(checked(admin.get("/api/v1/runs?view=all"))["items"]) == 1
     assert admin.get("/api/v1/bundles/" + new_id + "/download").status_code == 404
     assert admin.post("/api/v1/admin/receipts/" + recent["receipt_id"], json={"state": "published"}).status_code == 409
+
+
+def test_custom_suite_review_filter_and_withdrawal(app, tmp_path):
+    _, original = public_snapshots()
+    official = original.instances[0]
+    fingerprint = "sha256:" + "a" * 64
+    model = official.model_copy(update={
+        "instance_id": fingerprint, "name": "custom-" + fingerprint[7:19], "catalog_refs": [],
+    })
+    name = "实验一组"
+    suite = CustomSuite(name=name, manifest_digest=custom_suite_digest(name, (model,)))
+    snapshot = replace(
+        original, instances=(model,),
+        experiment=CustomSuiteExperiment(**wire_data(original.experiment), custom_suite=suite),
+        tasks=tuple(task.model_copy(update={"instance_id": fingerprint}) for task in original.tasks),
+    )
+    bundle_id, binary = archive(snapshot, tmp_path / "custom.miprism.zip")
+    client, _ = sign_in(app, "admin")
+    token = credentials(client)
+    instance_url = "/api/v1/instances/" + fingerprint
+    key = "community-" + suite.manifest_digest[7:]
+    submission = checked(upload(client, token, bundle_id, binary), 201)
+    assert checked(upload(client, token, bundle_id, binary)) == submission
+    preview = checked(client.post("/api/v1/account/previews", content=binary, headers={
+        "Content-Type": "application/zip",
+    }), 201)
+    assert preview["custom_suite"] == wire_data(suite)
+    assert client.get(instance_url).status_code == 404
+    assert checked(client.get("/api/v1/facets"))["suite"] == []
+
+    published = review(client, submission)
+    assert published["custom_suite"] == wire_data(suite)
+    experiment_url = published["experiment_url"].removeprefix(ORIGIN)
+    assert checked(client.get("/api/v1" + experiment_url))["experiment"]["custom_suite"] == wire_data(suite)
+    assert checked(client.get(instance_url))["catalog"][0]["label"] == name
+    assert checked(client.get("/api/v1/instances", params={"q": fingerprint}))["items"][0]["suites"] == [name]
+    assert checked(client.get("/api/v1/facets"))["suite"] == [
+        {"value": key, "label": name, "count": 2},
+    ]
+    assert len(checked(client.get("/api/v1/runs", params={"suite": key, "view": "all"}))["items"]) == len(snapshot.runs)
+    assert not checked(client.get("/api/v1/runs?suite=smoke"))["items"]
+    download_url = "/api/v1/bundles/" + bundle_id + "/download"
+    assert validate_bundle(client.get(download_url).content).bundle_id == bundle_id
+    release = datasets.create(app.state.engine, "custom-suite-v1")
+    assert release["protocol_versions"] == ["1.1"]
+    assert "mbp-1.1.schema.json" in release["files"]
+
+    checked(client.post("/api/v1/account/receipts/" + submission["receipt_id"] + "/withdraw"))
+    assert client.get(instance_url).status_code == 404
+    assert client.get(download_url).status_code == 404
+    assert checked(client.get("/api/v1/facets"))["suite"] == []
+    assert client.get("/api/v1/datasets/custom-suite-v1/download").status_code == 410
 
 
 def test_simultaneous_database_inserts_reuse_receipt(app, tmp_path):

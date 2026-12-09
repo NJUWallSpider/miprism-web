@@ -67,11 +67,12 @@ TABLES = {
     "provenance": """
         SELECT concat(r.experiment_id, '/', r.bundle_id) AS id,
             jsonb_build_object('experiment_id', r.experiment_id, 'bundle_id', r.bundle_id,
+                'protocol_version', a.manifest->>'protocol_version',
                 'published_at', r.published_at, 'attribution', r.attribution,
                 'observations', (SELECT jsonb_agg(rr.observation_id ORDER BY rr.task_id, rr.attempt_no)
                    FROM bundle_runs b JOIN runs rr USING (experiment_id, run_id)
                    WHERE b.receipt_id = r.id))
-            AS payload FROM receipts r WHERE r.state = 'published'
+            AS payload FROM receipts r JOIN archives a USING (bundle_id) WHERE r.state = 'published'
         ORDER BY id
     """,
 }
@@ -136,6 +137,11 @@ def create(engine, version):
         sources = many(db, "SELECT id FROM receipts WHERE state = 'published' ORDER BY id")
         if not sources:
             raise ValueError("Publish at least one reviewed snapshot before creating a release.")
+        protocols = [row["version"] for row in many(db, """
+            SELECT DISTINCT a.manifest->>'protocol_version' AS version
+            FROM receipts r JOIN archives a USING (bundle_id)
+            WHERE r.state = 'published' ORDER BY version
+        """)]
         directory = Path(scratch) / "contents"
         directory.mkdir()
         counts = {name: write_table(db, directory, name, sql) for name, sql in TABLES.items()}
@@ -143,8 +149,13 @@ def create(engine, version):
         (directory / "mbp.schema.json").write_bytes(
             files("miprism").joinpath("protocol", "schemas", "1.0", "mbp.schema.json").read_bytes()
         )
+        if "1.1" in protocols:
+            (directory / "mbp-1.1.schema.json").write_bytes(
+                files("miprism").joinpath("protocol", "schemas", "1.1", "mbp.schema.json").read_bytes()
+            )
         metadata = {
-            "version": version, "generated_at": wire_time(datetime.now(UTC)), "protocol_version": "1.0",
+            "version": version, "generated_at": wire_time(datetime.now(UTC)), "protocol_version": protocols[-1],
+            "protocol_versions": protocols,
             "assessment_version": ASSESSMENT, "consent_version": POLICY, "license": LICENSE,
             "counts": counts, "files": {path.name: file_hash(path) for path in sorted(directory.iterdir())},
         }

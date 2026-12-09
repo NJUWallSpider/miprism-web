@@ -30,7 +30,12 @@ export interface RunPage {
   assessment_version: string;
 }
 
-export type Facets = Record<string, { value: string | number; count: number }[]>;
+export type Facets = Record<string, { value: string | number; count: number; label?: string }[]>;
+
+export interface CustomSuite {
+  name: string;
+  manifest_digest: string;
+}
 
 export interface Assessment {
   version: string;
@@ -76,7 +81,13 @@ export interface PageResult<T> { items: T[]; has_more: boolean }
 
 export interface Experiment {
   id: string;
-  experiment: { experiment_id: string; label: string | null; created_at: string; producer: { name: string; version: string } };
+  experiment: {
+    experiment_id: string;
+    label: string | null;
+    created_at: string;
+    producer: { name: string; version: string };
+    custom_suite?: CustomSuite;
+  };
   planned: number;
   attempted: number;
   pending: number;
@@ -111,7 +122,7 @@ export interface Instance {
 }
 
 export interface InstanceDetail extends Instance {
-  catalog: { suite: string; version: number; manifest_digest: string; name: string; source: string }[];
+  catalog: { suite: string; label: string; version: number; manifest_digest: string; name: string; source: string }[];
   model_observations: { solver: string; observation: Document; runs: number }[];
 }
 
@@ -119,6 +130,7 @@ export interface Dataset {
   version: string;
   generated_at: string;
   protocol_version: string;
+  protocol_versions?: string[];
   assessment_version: string;
   license: string;
   counts: Record<string, number>;
@@ -141,6 +153,7 @@ export interface Receipt {
   receipt_id: string;
   bundle_id: string;
   label: string | null;
+  custom_suite?: CustomSuite | null;
   received_at: string;
   published_at: string | null;
   publication_state: string;

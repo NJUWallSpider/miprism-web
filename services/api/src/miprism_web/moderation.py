@@ -103,7 +103,7 @@ def refresh_summary(db):
 def change_state(db, identifier, account, state, reason, *, owner_only=False):
     visibility_lock(db)
     row = one(db, """
-        SELECT r.*, e.client_id, e.payload->>'label' AS label
+        SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite
         FROM receipts r JOIN experiments e ON e.id = r.experiment_id
         WHERE r.id = :id FOR UPDATE OF r
     """, id=identifier)
@@ -143,7 +143,7 @@ def change_state(db, identifier, account, state, reason, *, owner_only=False):
         INSERT INTO moderation_events (id, receipt_id, actor_id, state, reason)
         VALUES (:id, :receipt, :actor, :state, :reason)
     """, id=uuid4(), receipt=identifier, actor=account, state=state, reason=reason)
-    return {**updated, "client_id": row["client_id"], "label": row["label"]}
+    return {**updated, "client_id": row["client_id"], "label": row["label"], "custom_suite": row["custom_suite"]}
 
 
 class Review(BaseModel):
@@ -157,6 +157,7 @@ def queue(request: Request, state: State = "pending_review"):
         browser(db, request, admin=True)
         rows = many(db, """
             SELECT r.*, e.client_id, e.payload->>'label' AS label, a.manifest,
+                e.payload->'custom_suite' AS custom_suite,
                 EXISTS (
                     SELECT 1 FROM experiments other
                     WHERE other.client_id = e.client_id AND other.id <> e.id AND (

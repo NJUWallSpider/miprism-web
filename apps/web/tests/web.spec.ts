@@ -12,6 +12,7 @@ test("the public explorer works on a narrow screen", async ({ page }) => {
 
 test("a reviewed upload can be filtered, compared, exported, and withdrawn", async ({ page, context, baseURL }) => {
   const fixture = process.env.MIPRISM_E2E_BUNDLE;
+  const suite = process.env.MIPRISM_E2E_SUITE;
   test.skip(!fixture, "Provide a fixture for the isolated test deployment.");
   const login = await context.request.post("/api/v1/auth/dev", {
     headers: { Origin: baseURL! }, maxRedirects: 0,
@@ -21,6 +22,7 @@ test("a reviewed upload can be filtered, compared, exported, and withdrawn", asy
   await page.getByLabel("MBP ZIP").setInputFiles(fixture!);
   await page.getByRole("button", {name: "Preview bundle"}).click();
   await expect(page.getByRole("heading", {name: "Bundle preview"})).toBeVisible();
+  if (suite) await expect(page.getByText(suite, {exact: true})).toBeVisible();
   const bundle = await page.getByText(/^sha256:[0-9a-f]{64}$/).first().textContent();
   await page.getByRole("checkbox", {name: /permission to publish/}).check();
   await page.getByRole("button", {name: "Submit for review"}).click();
@@ -28,12 +30,23 @@ test("a reviewed upload can be filtered, compared, exported, and withdrawn", asy
   expect((await context.request.get("/api/v1/bundles/" + bundle + "/download")).status()).toBe(404);
   await page.goto("/admin/review");
   const item = page.locator(".panel").filter({hasText: bundle!});
+  if (suite) await expect(item.getByText(suite, {exact: true})).toBeVisible();
   await item.getByRole("button", {name:"Approve",exact:true}).click();
   await expect(page.getByText("Review recorded.")).toBeVisible();
   const archive = await context.request.get("/api/v1/bundles/" + bundle + "/download");
   expect(archive.ok()).toBe(true);
   await page.goto("/benchmarks?view=all&limit=2");
   await expect(page.getByRole("table")).toBeVisible();
+  if (suite) {
+    const filter = page.getByRole("combobox", {name: "Suite"});
+    const option = filter.getByRole("option").filter({hasText: suite});
+    const key = await option.getAttribute("value");
+    expect(key).toMatch(/^community-[0-9a-f]{64}$/);
+    await filter.selectOption(key!);
+    await page.getByRole("button", {name:"Apply"}).click();
+    await expect(page).toHaveURL(new RegExp("suite=" + key));
+    await expect(page.getByRole("table")).toBeVisible();
+  }
   const selections = page.getByRole("checkbox", {name: /Compare .* run/});
   await expect(selections).toHaveCount(2);
   await selections.first().check();
@@ -61,4 +74,8 @@ test("a reviewed upload can be filtered, compared, exported, and withdrawn", asy
   await row.getByRole("button", {name:"Confirm withdrawal"}).click();
   await expect(row.getByText("withdrawn", {exact:true})).toBeVisible();
   expect((await context.request.get("/api/v1/bundles/" + bundle + "/download")).status()).toBe(404);
+  if (suite) {
+    await page.goto("/benchmarks");
+    await expect(page.getByRole("option").filter({hasText: suite})).toHaveCount(0);
+  }
 });

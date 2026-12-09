@@ -161,7 +161,7 @@ def receipts(request: Request):
     with request.app.state.engine.connect() as db:
         owner = browser(db, request)
         rows = many(db, """
-            SELECT r.*, e.client_id, e.payload->>'label' AS label
+            SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite
             FROM receipts r JOIN experiments e ON r.experiment_id = e.id
             WHERE r.owner_id = :owner ORDER BY r.received_at DESC LIMIT 200
         """, owner=owner["id"])
@@ -175,6 +175,7 @@ def stage_record(engine, owner, content, directory):
     runs = content["runs"]
     summary = {
         "bundle_id": content["bundle_id"], "experiment": content["experiment"]["label"],
+        "custom_suite": content["experiment"].get("custom_suite"),
         "planned": len(content["tasks"]), "attempted": len({row["task_id"] for row in runs}),
         "runs": len(runs), "environments": len(content["environments"]),
         "consent_version": POLICY, "zip_sha256": hashlib.sha256(raw).hexdigest(),

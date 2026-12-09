@@ -5,8 +5,8 @@ ENV UV_PROJECT_ENVIRONMENT=/app/.venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=cop
 WORKDIR /app
 COPY services/api/pyproject.toml services/api/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
-COPY .build/wheels/ /tmp/wheels/
-RUN uv pip install --python /app/.venv/bin/python --no-deps /tmp/wheels/miprism_protocol-*.whl
+COPY .build/wheels/miprism_protocol-1.1.0-py3-none-any.whl /tmp/wheels/
+RUN uv pip install --python /app/.venv/bin/python --no-deps /tmp/wheels/miprism_protocol-1.1.0-py3-none-any.whl
 
 FROM python:3.12-slim-bookworm AS runtime
 ENV PATH=/app/.venv/bin:$PATH PYTHONPATH=/app/src PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

@@ -54,6 +54,7 @@ export function ReviewPanel({ items, csrf, view }: { items: ReviewItem[]; csrf: 
       <div className="toolbar"><Status value={item.publication_state} />
         {item.cross_account_conflict && <span className="status warn">Overlapping experiment with different contents</span>}</div>
       <Fields values={[
+        ["Suite", item.custom_suite?.name ?? null],
         ["Bundle ID", item.bundle_id], ["Received (UTC)", item.received_at], ["Attribution", item.attribution],
         ["Attempted / planned", item.attempted + "/" + item.accepted.tasks], ["Attempts", item.accepted.runs],
         ["Environments", item.accepted.environments], ["Already published observations", item.duplicates],

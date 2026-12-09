@@ -15,7 +15,6 @@ git -C "$upstream" archive "$runner" LICENSE src/miprism/__init__.py \
     src/miprism/protocol src/miprism/data/smoke.json \
     src/miprism/data/quick-v1.json src/miprism/data/miplib2017-v2.json | tar -x -C "$stage/package"
 cd "$stage/package"
-git apply "$root/contracts/runner-protocol.patch"
 cat > pyproject.toml <<'PYPROJECT'
 [build-system]
 requires = ["hatchling==1.30.0"]
@@ -23,7 +22,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "miprism-protocol"
-version = "1.0.0+g345e581"
+version = "1.1.0"
 requires-python = ">=3.12"
 dependencies = ["pydantic>=2.10,<3", "rfc8785==0.1.4"]
 license = "Apache-2.0"

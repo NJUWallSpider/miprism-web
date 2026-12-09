@@ -40,7 +40,7 @@ ln -sfn "$destination" /opt/miprism-web/current
 sed -i "s/^MIPRISM_IMAGE_TAG=.*/MIPRISM_IMAGE_TAG=$tag/" /etc/miprism-web/runtime.env
 /usr/local/sbin/miprism-compose config --quiet
 /usr/local/sbin/miprism-compose up -d --no-build --pull never --wait --wait-timeout 120
-for wheel in miprism-0.1.0-py3-none-any.whl miprism-0.1.1-py3-none-any.whl; do
+for wheel in miprism-0.1.0-py3-none-any.whl miprism-0.1.1-py3-none-any.whl miprism-0.1.2-py3-none-any.whl; do
     [[ -f "$source_dir/$wheel" ]] || continue
     /usr/local/sbin/miprism-compose exec -T caddy sh -ec '
         mkdir -p /data/runner

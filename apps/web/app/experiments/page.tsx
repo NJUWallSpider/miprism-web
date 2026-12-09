@@ -14,6 +14,7 @@ export default async function Experiments({ searchParams }: { searchParams: Prom
       <th>Experiment</th><th>Task coverage</th><th>Attempts</th><th>Pending tasks</th><th>Last published</th>
     </tr></thead><tbody>{data.items.map((row) => <tr key={row.id}>
       <td><Link href={"/experiments/" + row.id}>{row.experiment.label || row.experiment.experiment_id}</Link>
+        {row.experiment.custom_suite && <small>{row.experiment.custom_suite.name}</small>}
         <small>{row.experiment.producer.name} {row.experiment.producer.version}</small></td>
       <td>{number(row.attempted)} / {number(row.planned)}<span className="bars" aria-hidden="true">
         <b style={{ width: 100 * row.attempted / row.planned + "%" }} /></span></td>

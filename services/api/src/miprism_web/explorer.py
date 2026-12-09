@@ -117,15 +117,26 @@ def pattern(value):
     return value.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
-def where(filters, cutoff):
-    conditions = [
-        "p.activated_at <= :cutoff", view_clause(filters.view, "p"),
-        f"""NOT EXISTS (
+def suite_clause(suite, alias):
+    if suite.startswith("community-"):
+        return f"""EXISTS (
+            SELECT 1 FROM experiments e WHERE e.id = {alias}.experiment_id AND e.custom_suite_id = :suite
+        )"""
+    return f"""EXISTS (
+        SELECT 1 FROM catalog_entries ce JOIN experiments e ON e.id = {alias}.experiment_id
+        WHERE ce.instance_id = {alias}.instance_id AND ce.suite = :suite AND e.custom_suite_id IS NULL
+    )"""
+
+
+def where(filters, cutoff, *, deduplicate=True):
+    conditions = ["p.activated_at <= :cutoff", view_clause(filters.view, "p")]
+    if deduplicate:
+        same_suite = suite_clause(filters.suite, "duplicate") if filters.suite else "true"
+        conditions.append(f"""NOT EXISTS (
             SELECT 1 FROM public_rows duplicate WHERE duplicate.observation_id = p.observation_id
             AND duplicate.experiment_id < p.experiment_id AND duplicate.activated_at <= :cutoff
-            AND {view_clause(filters.view, "duplicate")}
-        )""",
-    ]
+            AND {view_clause(filters.view, "duplicate")} AND {same_suite}
+        )""")
     values = {"cutoff": cutoff}
     if filters.q:
         values["search"] = "%" + pattern(filters.q.strip()) + "%"
@@ -138,9 +149,7 @@ def where(filters, cutoff):
         )""")
     if filters.suite:
         values["suite"] = filters.suite
-        conditions.append("""EXISTS (
-            SELECT 1 FROM catalog_entries ce WHERE ce.instance_id = p.instance_id AND ce.suite = :suite
-        )""")
+        conditions.append(suite_clause(filters.suite, "p"))
     if filters.instance:
         values["instance"] = filters.instance
         conditions.append("(p.instance_id = :instance OR lower(p.instance_name) = lower(:instance))")
@@ -255,8 +264,11 @@ def summary(request: Request):
 
 @router.get("/facets")
 def facets(request: Request, filters: FilterQuery):
-    conditions, parameters = where(filters, datetime.now(UTC))
+    cutoff = datetime.now(UTC)
+    conditions, parameters = where(filters, cutoff)
     predicate = " AND ".join(conditions)
+    suite_conditions, _ = where(filters, cutoff, deduplicate=False)
+    suite_predicate = " AND ".join(suite_conditions)
     with request.app.state.engine.connect() as db:
         output = {}
         for name, column in {
@@ -270,9 +282,16 @@ def facets(request: Request, filters: FilterQuery):
             """, **parameters)
             output[name] = [dict(row) for row in values]
         output["suite"] = [dict(row) for row in many(db, f"""
-            SELECT ce.suite AS value, count(DISTINCT p.observation_id) AS count
+            SELECT ce.suite AS value, ce.suite AS label, count(DISTINCT p.observation_id) AS count
             FROM public_rows p JOIN catalog_entries ce ON ce.instance_id = p.instance_id
-            WHERE {predicate} GROUP BY ce.suite ORDER BY ce.suite
+            JOIN experiments e ON e.id = p.experiment_id AND e.custom_suite_id IS NULL
+            WHERE {suite_predicate} GROUP BY ce.suite
+            UNION ALL
+            SELECT e.custom_suite_id AS value, e.payload#>>'{{custom_suite,name}}' AS label,
+                   count(DISTINCT p.observation_id) AS count
+            FROM public_rows p JOIN experiments e ON e.id = p.experiment_id AND e.custom_suite_id IS NOT NULL
+            WHERE {suite_predicate} GROUP BY e.custom_suite_id, e.payload#>>'{{custom_suite,name}}'
+            ORDER BY label, value
         """, **parameters)]
     return output
 

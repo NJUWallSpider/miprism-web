@@ -39,7 +39,7 @@ jobs:
           uv python install 3.12
           ./scripts/protocol-wheel
           uv sync --project services/api --locked --python 3.12
-          uv pip install --python services/api/.venv/bin/python --no-deps .build/wheels/miprism_protocol-*.whl
+          uv pip install --python services/api/.venv/bin/python --no-deps .build/wheels/miprism_protocol-1.1.0-py3-none-any.whl
           services/api/.venv/bin/ruff check services/api
           services/api/.venv/bin/pytest -q services/api/tests
       - run: |

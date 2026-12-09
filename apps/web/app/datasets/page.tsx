@@ -17,7 +17,7 @@ export default async function Datasets() {
         <Button asChild><a href="/api/v1/exports/jsonl?view=all"><Download size={14} />JSONL</a></Button></div>
     </Panel>
     {releases.items.length ? releases.items.map((version) => <Panel title={version.version} key={version.version}>
-      <p>{number(version.counts.runs)} observations · MBP {version.protocol_version} · {version.assessment_version} · {day(version.generated_at)}</p>
+      <p>{number(version.counts.runs)} observations · MBP {(version.protocol_versions ?? [version.protocol_version]).join(", ")} · {version.assessment_version} · {day(version.generated_at)}</p>
       <p><a href={version.license}>CC BY 4.0</a> · SHA-256 <span className="mono">{version.archive_sha256}</span></p>
       <div className="toolbar">
         {version.withdrawn_at ? <><Status value="withdrawn" /><span className="muted">{day(version.withdrawn_at)}</span></>

@@ -1,8 +1,15 @@
-# MBP 1.0 publication contract
+# MBP publication contract
 
 The protocol implementation and catalog are pinned in contracts/runner.ref.
-The small patch exposes independent structure validation and service limits.
-The wheel includes the existing JSON Schema and conformance archive.
+The protocol wheel includes both JSON Schemas and the MBP 1.0 conformance archive.
+
+MBP 1.0 remains the format for registered suites. MBP 1.1 carries a named
+custom suite in the immutable experiment object. The suite manifest digest
+hashes the normalized name and the sorted list of fingerprints and uncompressed
+sizes. Custom suite IDs derive from this digest, so the same display name can
+identify separate groups with different models. Suite and instance membership
+become public when a snapshot is approved and remain public while at least one
+approved snapshot authorizes them. Custom model files and paths remain local.
 
 ## HTTP interface
 

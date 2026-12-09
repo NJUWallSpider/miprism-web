@@ -67,7 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             with app.state.engine.connect() as db:
                 row = query(db, "SELECT version_num FROM alembic_version").scalar_one_or_none()
-                if row != "0002" or not query(db, "SELECT EXISTS (SELECT 1 FROM catalog_instances)").scalar_one():
+                if row != "0003" or not query(db, "SELECT EXISTS (SELECT 1 FROM catalog_instances)").scalar_one():
                     raise Problem(503, "not_ready", "Storage is initializing.")
         except SQLAlchemyError:
             raise Problem(503, "not_ready", "Storage is initializing.") from None

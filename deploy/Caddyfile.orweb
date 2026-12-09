@@ -28,7 +28,7 @@ https://{$MIPRISM_PUBLIC_IP} {
     handle @api {
         reverse_proxy api:8000
     }
-    @runner_wheel path /downloads/miprism-0.1.0-py3-none-any.whl /downloads/miprism-0.1.1-py3-none-any.whl
+    @runner_wheel path /downloads/miprism-0.1.0-py3-none-any.whl /downloads/miprism-0.1.1-py3-none-any.whl /downloads/miprism-0.1.2-py3-none-any.whl
     handle @runner_wheel {
         uri strip_prefix /downloads
         root * /data/runner

@@ -22,7 +22,9 @@ export default async function InstancePage({ params }: { params: Promise<{ id: s
     <Panel title="Catalog registrations"><div className="table-wrap"><table className="table"><thead><tr>
       <th>Suite</th><th>Version</th><th>Entry</th><th>Source</th>
     </tr></thead><tbody>{item.catalog.map((row) => <tr key={row.manifest_digest + row.name}>
-      <td>{row.suite}</td><td>{row.version}</td><td>{row.name}</td><td><a href={row.source}>Catalog source</a></td>
+      <td><Link href={"/benchmarks?suite=" + encodeURIComponent(row.suite)}>{row.label}</Link></td>
+      <td>{row.version}</td><td>{row.name}</td>
+      <td><a href={row.source}>{row.suite.startsWith("community-") ? "Published experiment" : "Catalog source"}</a></td>
     </tr>)}</tbody></table></div></Panel>
     <Panel title="Model observations by solver">
       {item.model_observations.length ? <div className="table-wrap"><table className="table"><thead><tr>

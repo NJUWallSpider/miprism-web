@@ -117,10 +117,11 @@ def instances(request: Request, page: Page = 1, q: Annotated[str, Query(max_leng
         rows = many(db, """
             SELECT i.*, (SELECT count(DISTINCT observation_id) FROM public_rows p
                 WHERE p.instance_id = i.id) AS runs,
-                (SELECT array_agg(DISTINCT e.suite ORDER BY e.suite) FROM catalog_entries e
+                (SELECT array_agg(DISTINCT e.label ORDER BY e.label) FROM public_catalog_entries e
                  WHERE e.instance_id = i.id) AS suites
-            FROM catalog_instances i WHERE lower(i.name) LIKE :search ESCAPE '!'
-            OR i.id LIKE :prefix ESCAPE '!'
+            FROM catalog_instances i
+            WHERE EXISTS (SELECT 1 FROM public_catalog_entries e WHERE e.instance_id = i.id)
+            AND (lower(i.name) LIKE :search ESCAPE '!' OR i.id LIKE :prefix ESCAPE '!')
             ORDER BY i.name, i.id LIMIT 51 OFFSET :skip
         """, search="%" + pattern(q) + "%", prefix="sha256:" + pattern(q.removeprefix("sha256:")) + "%",
               skip=(page - 1) * 50)
@@ -130,13 +131,14 @@ def instances(request: Request, page: Page = 1, q: Annotated[str, Query(max_leng
 @router.get("/instances/{instance_id}")
 def instance(request: Request, instance_id: str):
     with request.app.state.engine.connect().execution_options(isolation_level="REPEATABLE READ") as db:
-        item = one(db, "SELECT * FROM catalog_instances WHERE id = :id", id=instance_id)
-        if item is None:
-            raise missing()
         registry = many(db, """
-            SELECT suite, version, manifest_digest, name, source FROM catalog_entries
-            WHERE instance_id = :id ORDER BY suite, name
+            SELECT suite, label, version, manifest_digest, name, min(source) AS source
+            FROM public_catalog_entries WHERE instance_id = :id
+            GROUP BY suite, label, version, manifest_digest, name ORDER BY label, suite, name
         """, id=instance_id)
+        if not registry:
+            raise missing()
+        item = one(db, "SELECT * FROM catalog_instances WHERE id = :id", id=instance_id)
         observations = many(db, """
             SELECT p.solver, r.payload->'model_observation' AS observation,
                 count(DISTINCT p.observation_id) AS runs
