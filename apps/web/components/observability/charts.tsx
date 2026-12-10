@@ -10,7 +10,11 @@ const metricNames: Record<string, string> = {
   "bound.primal": "Primal", "bound.dual": "Dual", "gap.native": "Native gap",
   "work.nodes_processed": "Processed nodes", "work.nodes_open": "Open nodes", "work.lp_iterations": "LP iterations",
   "resource.memory_current_bytes": "Cgroup memory", "resource.memory_peak_bytes": "Cgroup peak",
-  "resource.cpu_allocation_fraction": "Allocated CPU", "resource.cpu_used_cores": "Cores used",
+  "resource.cpu_allocation_fraction": "Fraction of allocated CPU", "resource.cpu_utilization": "Cores used",
+  "resource.io_read_bytes": "Bytes read", "resource.io_write_bytes": "Bytes written",
+  "resource.oom_events": "OOM events", "resource.oom_kills": "OOM kills",
+  "highs.work.active_cuts": "Active cuts", "highs.work.conflicts": "Conflicts",
+  "scip.work.total_nodes": "SCIP total nodes", "scip.work.best_solutions_found": "Best solutions found",
 };
 
 export interface Curve extends EvidenceSeries {

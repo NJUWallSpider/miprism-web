@@ -13,9 +13,16 @@ import { LinePlot } from "./charts";
 
 const convergence = ["bound.primal", "bound.dual"];
 const work = ["work.nodes_processed", "work.nodes_open", "work.lp_iterations"];
+const solverWork: Record<string, string[]> = {
+  highs: ["highs.work.active_cuts", "highs.work.conflicts"],
+  scip: ["scip.work.total_nodes", "scip.work.best_solutions_found"],
+};
 const memory = ["resource.memory_current_bytes", "resource.memory_peak_bytes"];
 const cpu = ["resource.cpu_allocation_fraction"];
-const resourceMetrics = [...memory, ...cpu, "resource.cpu_usage_ns", "resource.cpu_utilization"];
+const cpuCores = ["resource.cpu_utilization"];
+const io = ["resource.io_read_bytes", "resource.io_write_bytes"];
+const oom = ["resource.oom_events", "resource.oom_kills"];
+const resourceMetrics = [...memory, ...cpu, ...cpuCores, ...io, ...oom];
 const tabs = ["Overview", "Timeline", "Events", "Data"] as const;
 type Tab = typeof tabs[number];
 
@@ -39,11 +46,14 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
   const [precision, setPrecision] = useState("");
   const [progress, setProgress] = useState<SeriesResult | null>(null);
   const [resources, setResources] = useState<SeriesResult | null>(null);
+  const [cursorResult, setCursorResult] = useState<{query: string; series: EvidenceSeries[]} | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const path = profilePath(profile.public_id, profile.profile_id) + "/series?";
   const progressStream = data.streams.find(stream => stream.kind === "progress");
   const resourceStream = data.streams.find(stream => stream.kind === "resources");
+  const progressEnd = progressStream?.coverage_end_elapsed_ns;
+  const solver = profile.run.solver.name;
   useEffect(() => {
     const abort = new AbortController();
     const params = new URLSearchParams({from_ns: String(Math.floor(start * SECOND)), to_ns: String(Math.ceil(window * SECOND))});
@@ -63,27 +73,55 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
     setProgress(null);
     setResources(null);
     Promise.all([
-      progressStream ? series("progress", [...convergence, ...work, "gap.native"]) : Promise.resolve(null),
+      progressStream ? series("progress", [...convergence, ...work, "gap.native", ...(solverWork[solver] ?? [])]) : Promise.resolve(null),
       resourceStream ? series("resources", resourceMetrics) : Promise.resolve(null),
     ]).then(([p, r]) => { if (!abort.signal.aborted) { setProgress(p); setResources(r); } })
       .catch(error => { if (!abort.signal.aborted) setError(error.message); })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
-  }, [path, start, window, scope, source, precision, progressStream, resourceStream]);
-  const bounds = (progress?.series ?? []).filter(row => convergence.includes(row.metric));
+  }, [path, start, window, scope, source, precision, progressStream, resourceStream, solver]);
+  const progressLines = progress?.series ?? [];
+  const bounds = progressLines.filter(row => convergence.includes(row.metric));
+  const nativeGap = progressLines.filter(line => line.metric === "gap.native");
+  const workMetrics = [...work, ...(solverWork[solver] ?? [])];
+  const cursorNs = Math.round(cursor * SECOND);
+  const covered = progress?.coverage_end_elapsed_ns != null && cursorNs <= progress.coverage_end_elapsed_ns;
+  // The server retains the last point of every series in a window ending at the cursor.
+  const cursorParams = new URLSearchParams({from_ns: String(Math.floor(start * SECOND)), to_ns: String(cursorNs), max_points: "200"});
+  convergence.forEach(metric => cursorParams.append("metric", metric));
+  if (scope) cursorParams.set("scope", scope);
+  if (source) cursorParams.set("source", source);
+  if (precision) cursorParams.set("precision", precision);
+  const cursorQuery = covered && bounds.some(line => line.downsampled) ? path + cursorParams : "";
+  useEffect(() => {
+    if (!cursorQuery) return;
+    const abort = new AbortController();
+    const pending = setTimeout(() => {
+      readEvidence<SeriesResult>(cursorQuery, abort.signal)
+        .then(result => { if (!abort.signal.aborted) setCursorResult({query: cursorQuery, series: result.series}); })
+        .catch(() => { if (!abort.signal.aborted) setCursorResult({query: cursorQuery, series: []}); });
+    }, 180);
+    return () => { clearTimeout(pending); abort.abort(); };
+  }, [cursorQuery]);
+  const cursorBounds = !cursorQuery ? bounds : cursorResult?.query === cursorQuery ? cursorResult.series : [];
   const latest = (row: EvidenceSeries): Point | undefined =>
-    row.points.findLast(point => point[0] <= cursor * SECOND && cursor * SECOND <= (progress?.coverage_end_elapsed_ns ?? 0));
-  const p = bounds.filter(line => line.metric === "bound.primal" && line.scope === "global")
-    .sort((a, b) => (latest(b)?.[0] ?? -1) - (latest(a)?.[0] ?? -1))[0];
-  const d = p && bounds.find(line => line.metric === "bound.dual" && line.scope === p.scope &&
-    line.precision === p.precision && line.source === p.source && line.epoch === p.epoch && line.clock === p.clock);
+    covered ? row.points.findLast(point => point[0] <= cursorNs) : undefined;
+  const globalBounds = cursorBounds.filter(line => line.scope === "global" && latest(line))
+    .sort((a, b) => (latest(b)?.[0] ?? -1) - (latest(a)?.[0] ?? -1));
+  const p = globalBounds.find(line => line.metric === "bound.primal");
+  const matches = (line: EvidenceSeries) => p && line.scope === p.scope &&
+    line.precision === p.precision && line.source === p.source && line.epoch === p.epoch && line.clock === p.clock;
+  const dualBounds = globalBounds.filter(line => line.metric === "bound.dual");
+  const d = dualBounds.find(matches) ?? dualBounds[0];
   const primal = p && latest(p);
   const dual = d && latest(d);
   const pv = primal ? finite(primal[2]) : null;
   const dv = dual ? finite(dual[2]) : null;
   const sense = profile.run.run.model_observation?.objective_sense;
-  const crossing = pv != null && dv != null && ((sense === "minimize" && dv > pv) || (sense === "maximize" && pv > dv));
-  const gap = pv == null || dv == null || !["minimize", "maximize"].includes(String(sense)) || crossing
+  const commonObjective = d && matches(d) && p?.objective_space === "original" && d.objective_space === "original";
+  const crossing = commonObjective && pv != null && dv != null &&
+    ((sense === "minimize" && dv > pv) || (sense === "maximize" && pv > dv));
+  const gap = !commonObjective || pv == null || dv == null || !["minimize", "maximize"].includes(String(sense)) || crossing
     ? null : pv === 0 ? dv === 0 ? 0 : Infinity : Math.abs(pv - dv) / Math.abs(pv);
   const coverage = profile.observation.streams.map(stream => stream.kind + " " + seconds(stream.coverage_end_elapsed_ns)).join(" · ");
   const plot = { minimum: start, maximum: window, cursor };
@@ -107,6 +145,12 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
       </>}
       <Button onClick={() => quick(10)}>10 s</Button><Button onClick={() => quick(60)}>60 s</Button>
       <Button onClick={() => quick(duration)}>Full run</Button>
+      {progressEnd != null && <Button onClick={() => {
+        const end = progressEnd / SECOND;
+        if (end < start) setStart(0);
+        if (end > window) setWindow(duration);
+        setCursor(end);
+      }}>Progress end</Button>}
       <label className="toolbar">From (s)<input aria-label="Window start" type="number" value={start} min={0}
         max={Math.max(0, window - 0.01)} step="any" onChange={event => {
           const next = Number(event.target.value);
@@ -120,7 +164,7 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
         const left = row.start_elapsed_ns == null ? null : Math.max(0, (row.start_elapsed_ns / SECOND - start) / dimension * 100);
         const right = row.end_elapsed_ns == null ? null : Math.min(100, (row.end_elapsed_ns / SECOND - start) / dimension * 100);
         return <div key={index} className="phase-row">
-          <span>{phaseTitle(row.phase)} <small>· {row.scope} · epoch {row.epoch}</small></span>
+          <span>{phaseTitle(row.phase)} <small>· {row.scope} · epoch {row.epoch}{row.span_id != null && " · span " + row.span_id}</small></span>
           {left != null && right != null && right >= left ?
             <div className="phase-track" aria-label={seconds(row.start_elapsed_ns) + " to " + seconds(row.end_elapsed_ns)}>
               <i style={{left: left + "%", width: (right - left) + "%"}} />
@@ -137,14 +181,18 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
       ["Dual (last observed)", dual ? valueText(dual[2]) : "—"],
       ["Display gap", crossing ? "Crossed bounds" : gap === Infinity ? "∞" : gap == null ? "—" : decimal(100 * gap) + "%"],
       ["Coverage end", seconds(endNs)]]} />
-    {(primal || dual) && <p className="table-note">Primal at {seconds(primal?.[0] ?? null)} · dual at {seconds(dual?.[0] ?? null)}
-      {p && " · " + p.source + " · " + human(p.precision)}</p>}
+    {(primal || dual) && <p className="table-note">
+      {primal && p && <>Primal at {seconds(primal[0])} · age {seconds(cursorNs - primal[0])} · {p.source} · {human(p.precision)}</>}
+      {primal && dual && <br />}
+      {dual && d && <>Dual at {seconds(dual[0])} · age {seconds(cursorNs - dual[0])} · {d.source} · {human(d.precision)}</>}
+    </p>}
     {error && <p className="notice error" role="alert">{error}</p>}
     {loading && <p role="status" className="table-note">Loading observed events…</p>}
     {!loading && !error && <>
       {progressStream && <>
         <Panel title="Primal / dual convergence"><LinePlot label="Primal and dual bounds" series={bounds} {...plot} /></Panel>
-        <Panel title="Search work"><LinePlot label="Observed search work" series={(progress?.series ?? []).filter(line => work.includes(line.metric))} {...plot} /></Panel>
+        <Panel title="Search work"><LinePlot label="Observed search work"
+          series={progressLines.filter(line => workMetrics.includes(line.metric))} {...plot} /></Panel>
       </>}
       {resourceStream && <div className="detail-grid">
         <Panel title="Memory · GiB"><LinePlot label="Cgroup memory" series={(resources?.series ?? []).filter(line => memory.includes(line.metric))}
@@ -152,6 +200,19 @@ function Timeline({ profile }: { profile: ProfileDetail }) {
         <Panel title="CPU allocation · %"><LinePlot label="Fraction of allocated cores" series={(resources?.series ?? []).filter(line => cpu.includes(line.metric))}
           {...plot} scale={100} compact step={false} /></Panel>
       </div>}
+      {nativeGap.length > 0 && <Panel title="Native solver gap · %">
+        <LinePlot label="Native reported gap" series={nativeGap} {...plot} scale={100} compact />
+      </Panel>}
+      {resources && <details className="panel"><summary>Cgroup CPU, I/O and memory events</summary>
+        <div className="detail-grid">
+          <Panel title="CPU in use · cores"><LinePlot label="CPU cores in use" series={resources.series.filter(line => cpuCores.includes(line.metric))}
+            {...plot} compact step={false} /></Panel>
+          <Panel title="I/O · MiB"><LinePlot label="Cumulative cgroup I/O" series={resources.series.filter(line => io.includes(line.metric))}
+            {...plot} scale={1 / 2 ** 20} compact /></Panel>
+          <Panel title="Out-of-memory events"><LinePlot label="Cumulative cgroup out-of-memory events" series={resources.series.filter(line => oom.includes(line.metric))}
+            {...plot} compact /></Panel>
+        </div>
+      </details>}
       {((progress?.warnings.length ?? 0) + (resources?.warnings.length ?? 0) > 0) &&
         <p className="table-note">{[...new Set([...(progress?.warnings ?? []), ...(resources?.warnings ?? [])])].map(human).join(", ")}</p>}
     </>}
