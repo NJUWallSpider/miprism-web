@@ -6,7 +6,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from miprism_web import auth, datasets, details, explorer, moderation, uploads
+from miprism_web import (
+    auth,
+    datasets,
+    details,
+    explorer,
+    moderation,
+    observatory,
+    package_uploads,
+    profiles,
+    streams,
+    uploads,
+)
+from miprism_web.blob_store import BlobStore
 from miprism_web.db import connect, query
 from miprism_web.errors import Problem, respond
 from miprism_web.settings import (
@@ -25,11 +37,18 @@ log = logging.getLogger("uvicorn.error")
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
-    app = FastAPI(title="miprism Community Benchmarks", version="0.1.0",
+    app = FastAPI(title="miprism Community Benchmarks", version="0.2.0",
                   openapi_url="/api/v1/openapi.json", docs_url="/api/v1/docs", redoc_url=None)
     app.state.settings = settings
     app.state.engine = connect(settings)
+    app.state.public_engine = app.state.engine.execution_options(postgresql_readonly=True)
     app.state.upload_gate = uploads.UploadGate()
+    app.state.package_gate = package_uploads.PackageGate()
+    app.state.facet_cache = observatory.ReadCache()
+    app.state.run_cache = observatory.ReadCache()
+    app.state.profile_cache = observatory.ReadCache()
+    app.state.storage = BlobStore(settings.storage.resolve())
+    app.state.storage.initialize()
     app.add_exception_handler(Problem, respond)
 
     @app.exception_handler(RequestValidationError)
@@ -67,8 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             with app.state.engine.connect() as db:
                 row = query(db, "SELECT version_num FROM alembic_version").scalar_one_or_none()
-                if row != "0003" or not query(db, "SELECT EXISTS (SELECT 1 FROM catalog_instances)").scalar_one():
+                if row != "0005" or not query(db, """
+                    SELECT EXISTS (SELECT 1 FROM catalog_instances)
+                    AND (SELECT count(*) >= 2 FROM registry_catalog)
+                """).scalar_one():
                     raise Problem(503, "not_ready", "Storage is initializing.")
+            if package_uploads.enabled(settings) and app.state.storage.free_bytes() < settings.storage_reserve:
+                raise Problem(503, "not_ready", "Package storage is below its free-space reserve.")
         except SQLAlchemyError:
             raise Problem(503, "not_ready", "Storage is initializing.") from None
         return {"status": "ready"}
@@ -82,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "uploads_enabled": settings.uploads_enabled,
         }
 
-    for router in (auth.router, uploads.router, moderation.router, explorer.router, details.router, datasets.router):
+    for router in (auth.router, package_uploads.router, uploads.router, moderation.router,
+                   explorer.router, details.router, observatory.router, profiles.router, streams.router, datasets.router):
         app.include_router(router)
     return app

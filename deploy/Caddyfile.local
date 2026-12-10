@@ -3,7 +3,16 @@
 }
 
 :80 {
-    request_body {
+    @wrapper path /api/v1/account/package-previews
+    @blob path /api/v1/bundles/sessions/*/blobs/*
+    @index not path /api/v1/account/package-previews /api/v1/bundles/sessions/*/blobs/*
+    request_body @wrapper {
+        max_size 64MiB
+    }
+    request_body @blob {
+        max_size 5MiB
+    }
+    request_body @index {
         max_size 16MiB
     }
     @api path /api/v1/* /healthz /readyz

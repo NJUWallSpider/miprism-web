@@ -1,4 +1,8 @@
 \set ON_ERROR_STOP on
+\if :{?attempts}
+\else
+    \set attempts 10
+\endif
 DO $$
 BEGIN
     IF current_database() NOT LIKE 'miprism_perf%' THEN
@@ -45,7 +49,7 @@ FROM perf_tasks;
 CREATE TEMP TABLE perf_runs AS
 SELECT t.*, a.n AS attempt_no, gen_random_uuid() AS run_id, gen_random_uuid() AS obs,
        ((t.experiment_no * 43 + t.task_id * 11 + a.n * 13) % 10000)::float8 / 50 AS wall
-FROM perf_tasks t CROSS JOIN generate_series(1, 10) a(n);
+FROM perf_tasks t CROSS JOIN generate_series(1, :attempts) a(n);
 INSERT INTO observations
 SELECT obs, obs::text, statement_timestamp() - (task_id * interval '2 minutes')
 FROM perf_runs;
@@ -72,7 +76,7 @@ SELECT experiment_id, run_id, perf.obs, task_id, attempt_no, 1, statement_timest
        config % 4, 'fixture-' || config, 600, 630, 8589934592, 0.0001, false,
        (task_id + attempt_no) % 10 <> 0, 'finite', 0.00001
 FROM perf_runs perf JOIN observations o ON o.id = perf.obs;
-UPDATE public_summary SET published_runs = 1000000, experiments = 500,
+UPDATE public_summary SET published_runs = (SELECT count(*) FROM perf_runs), experiments = 500,
     instances = (SELECT count(*) FROM perf_models), cpus = 32;
 ANALYZE;
 SELECT count(*) AS projected_runs FROM public_rows;

@@ -23,6 +23,7 @@ jobs:
       MIPRISM_TEST_DATABASE_URL: postgresql+psycopg://miprism:test-only@127.0.0.1:5432/miprism_test
       MIPRISM_PUBLIC_ORIGIN: http://127.0.0.1:18080
       MIPRISM_DEV_AUTH: "1"
+      MIPRISM_MBP12_ENABLED: "1"
       MIPRISM_SESSION_SECRET: isolated-ci-test-session-secret-at-least-32
       MIPRISM_E2E_ORIGIN: http://127.0.0.1:18080
       INTERNAL_API_URL: http://127.0.0.1:18081
@@ -39,7 +40,7 @@ jobs:
           uv python install 3.12
           ./scripts/protocol-wheel
           uv sync --project services/api --locked --python 3.12
-          uv pip install --python services/api/.venv/bin/python --no-deps .build/wheels/miprism_protocol-1.1.0-py3-none-any.whl
+          uv pip install --python services/api/.venv/bin/python --no-deps .build/wheels/miprism_protocol-1.2.0-py3-none-any.whl
           services/api/.venv/bin/ruff check services/api
           services/api/.venv/bin/pytest -q services/api/tests
       - run: |
@@ -51,6 +52,16 @@ jobs:
         working-directory: apps/web
       - run: |
           services/api/.venv/bin/python services/api/tests/fixtures.py "$RUNNER_TEMP/public.miprism.zip"
+          PYTHONPATH=services/api/tests services/api/.venv/bin/python -c '
+          import sys
+          from pathlib import Path
+          from fixtures import package_fixture
+          from miprism.protocol.package import write_wrapper
+          root = Path(sys.argv[1])
+          package_fixture(root / "fixture")
+          write_wrapper(root / "fixture", root / "public.miprism-package.zip")
+          ' "$RUNNER_TEMP"
+          export MIPRISM_STORAGE="$RUNNER_TEMP/miprism-storage"
           services/api/.venv/bin/uvicorn miprism_web.main:create_app --factory --host 127.0.0.1 --port 18081 > "$RUNNER_TEMP/api.log" 2>&1 &
           cp -R apps/web/.next/static apps/web/.next/standalone/.next/static
           HOSTNAME=127.0.0.1 PORT=18080 node apps/web/.next/standalone/server.js > "$RUNNER_TEMP/web.log" 2>&1 &
@@ -60,4 +71,4 @@ jobs:
             fi
             sleep 1
           done
-          MIPRISM_E2E_BUNDLE="$RUNNER_TEMP/public.miprism.zip" pnpm -C apps/web test:e2e
+          MIPRISM_E2E_BUNDLE="$RUNNER_TEMP/public.miprism.zip" MIPRISM_E2E_PACKAGE="$RUNNER_TEMP/public.miprism-package.zip" pnpm -C apps/web test:e2e

@@ -5,16 +5,19 @@ from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
+import pyarrow.parquet as parquet
 import pytest
 from fastapi.testclient import TestClient
-from fixtures import private_archive, public_snapshots
+from fixtures import package_fixture, private_archive, public_snapshots
 from miprism.protocol.bundle import validate_bundle, write_bundle
 from miprism.protocol.canonical import wire_data
 from miprism.protocol.models import CustomSuite, CustomSuiteExperiment
+from miprism.protocol.package import validate_exchange
+from miprism.protocol.package_publish import Capabilities, PackageReceipt, Session
 from miprism.protocol.policy import custom_suite_digest
 from sqlalchemy.engine import make_url
 
-from miprism_web import catalog, datasets
+from miprism_web import catalog, datasets, research
 from miprism_web.db import one, query
 from miprism_web.ingest import accept
 from miprism_web.main import create_app
@@ -25,7 +28,7 @@ ORIGIN = "http://127.0.0.1:18082"
 
 
 @pytest.fixture
-def app(monkeypatch):
+def app(monkeypatch, tmp_path):
     url = os.getenv("MIPRISM_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Configure a dedicated miprism_test PostgreSQL database.")
@@ -38,9 +41,9 @@ def app(monkeypatch):
     path = Path(__file__).resolve().parents[1] / "alembic.ini"
     monkeypatch.setenv("MIPRISM_DATABASE_URL", url)
     command.upgrade(Config(str(path)), "head")
-    app = create_app(Settings(url, ORIGIN, b"x" * 32, dev_auth=True))
+    app = create_app(Settings(url, ORIGIN, b"x" * 32, dev_auth=True, mbp12_enabled=True, storage=tmp_path / "storage"))
     with app.state.engine.begin() as db:
-        query(db, "TRUNCATE accounts, archives, configurations, observations, dataset_releases CASCADE")
+        query(db, "TRUNCATE accounts, bundles, configurations, observations, dataset_releases CASCADE")
         catalog.seed(db)
     yield app
     app.state.engine.dispose()
@@ -81,6 +84,72 @@ def review(client, submission, state="published"):
     return checked(client.post("/api/v1/admin/receipts/" + submission["receipt_id"], json={
         "state": state, "reason": "Contract verification",
     }))
+
+
+def test_package_transport_and_visibility(app, tmp_path):
+    source = tmp_path / "package"
+    frozen = package_fixture(source)
+    admin, account = sign_in(app, "admin")
+    other, second = sign_in(app, "member")
+    checked(admin.post("/api/v1/admin/invitations", json={"github_id": second["github_id"]}), 201)
+    start = "/api/v1/bundles/sessions"
+    headers = {"Authorization": credentials(admin), "Idempotency-Key": frozen.bundle_id,
+               "Miprism-Consent-Version": POLICY}
+    foreign = {**headers, "Authorization": credentials(other)}
+    caps = Capabilities.model_validate(checked(admin.get("/api/v1/bundles/capabilities")))
+    assert caps.mbp_1_2.package_bytes == 256 * 2**20
+    index = (source / "index.miprism.zip").read_bytes()
+    first = checked(admin.post(start, content=index, headers={**headers, "Content-Type": "application/zip"}), 201)
+    session = Session.model_validate(first)
+    route = f"{start}/{session.upload_id}"
+    assert session.missing_blobs and len(session.missing_blobs) == frozen.blobs
+    assert admin.post(route + "/commit", json={}, headers=headers).status_code == 409
+    assert other.post(route + "/commit", json={}, headers=foreign).status_code == 404
+    for sha in session.missing_blobs:
+        body = source.joinpath("blobs", sha + ".jsonl.zst").read_bytes()
+        url = f"{route}/blobs/{sha}"
+        mime = {**headers, "Content-Type": "application/zstd"}
+        assert admin.put(url, content=body + body, headers=mime).status_code == 422
+        assert admin.put(url, content=body, headers=mime).status_code in {200, 201, 204}
+        assert admin.put(url, content=body, headers=mime).status_code in {200, 201, 204}
+    replay = checked(other.post(start, content=index, headers={**foreign, "Content-Type": "application/zip"}), 201)
+    assert replay["missing_blobs"] == session.missing_blobs
+    stored = checked(admin.post(route + "/commit", json={}, headers=headers), 201)
+    receipt = PackageReceipt.model_validate(stored)
+    assert receipt.account_id == account["account_id"] and receipt.blobs == frozen.blobs
+    assert receipt.publication_state == "pending_review"
+    assert checked(admin.post(route + "/commit", json={}, headers=headers)) == stored
+    lookup = "/api/v1/bundles/" + frozen.bundle_id
+    assert checked(admin.get(lookup, headers=headers)) == stored
+    assert other.get(lookup, headers=foreign).status_code == 404
+    assert admin.get(lookup + "/download").status_code == 404
+    assert not checked(admin.get("/api/v1/observability/runs"))["items"]
+    review(admin, stored)
+    output = tmp_path / "roundtrip.miprism-package.zip"
+    response = admin.get(lookup + "/download")
+    assert response.status_code == 200
+    output.write_bytes(response.content)
+    assert validate_exchange(output).bundle_id == frozen.bundle_id
+    public = checked(admin.get("/api/v1/observability/runs?view=all"))["items"]
+    observed = next(row for row in public if row["coverage"] == "complete")
+    profile = "/api/v1/runs/" + observed["public_id"] + "/profiles/" + observed["profile_id"]
+    assert checked(admin.get(profile))["feature_id"] == observed["feature_id"]
+    assert checked(admin.get(profile + "/events?stream=progress"))["items"]
+    assert checked(admin.get(profile + "/series?stream=progress&metric=bound.primal"))["series"]
+    assert admin.get(profile + "/download?stream=progress").content.endswith(b"\n")
+    assert admin.get("/api/v1/observability/facets").status_code == 200
+    release = research.create(app.state.engine, app.state.storage, "mbp12-contract")
+    assert release["format"] == "typed-parquet-v1"
+    downloaded = admin.get("/api/v1/datasets/mbp12-contract/download")
+    with ZipFile(io.BytesIO(downloaded.content)) as dataset:
+        table = parquet.read_table(io.BytesIO(dataset.read("model_features.parquet")))
+        assert table.num_rows == 1 and table.schema.field("size.rows").type.bit_width == 64
+        provenance = parquet.read_table(io.BytesIO(dataset.read("provenance.parquet")))
+        assert receipt.receipt_id in provenance.column("receipt_id").to_pylist()
+    checked(admin.post("/api/v1/account/receipts/" + receipt.receipt_id + "/withdraw"))
+    assert admin.get(profile + "/events").status_code == 404
+    assert admin.get(lookup + "/download").status_code == 404
+    assert admin.get("/api/v1/datasets/mbp12-contract/download").status_code == 410
 
 
 def test_publication_permissions_snapshots_and_releases(app, tmp_path):

@@ -4,13 +4,25 @@ umask 077
 operator="$(cat /etc/miprism-web/operator)"
 operator_home="$(getent passwd "$operator" | cut -d: -f6)"
 directory="$operator_home/.local/state/miprism-web/backups"
-target="$directory/miprism-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
-temporary="$(mktemp --tmpdir="$directory" .dump.XXXXXX)"
-trap 'rm -f "$temporary"' EXIT
-/usr/local/sbin/miprism-compose exec -T db pg_dump -Fc -U miprism miprism \
-    | age -R /etc/miprism-web/backup-recipient > "$temporary"
-chown "$operator:$(id -gn "$operator")" "$temporary"
-mv "$temporary" "$target"
-find "$directory" -maxdepth 1 -type f -name 'miprism-*.dump.age' -mtime +21 -delete
-/usr/local/sbin/miprism-compose exec -T api python -m miprism_web.manage cleanup
+target="$directory/miprism-$(date -u +%Y%m%dT%H%M%SZ).tar.age"
+scratch="$(mktemp -d --tmpdir="$directory" .backup.XXXXXX)"
+snapshot_pid=
+trap 'if [[ -n "$snapshot_pid" ]]; then kill "$snapshot_pid" 2>/dev/null || true; fi; rm -rf "$scratch"' EXIT
+compose=/usr/local/sbin/miprism-compose
+coproc SNAPSHOT { "$compose" exec -T api python -m miprism_web.manage backup-snapshot; }
+snapshot_pid="$SNAPSHOT_PID"
+read -r -t 45 -u "${SNAPSHOT[0]}" db_snapshot
+read -r -t 45 -u "${SNAPSHOT[0]}" inventory
+printf '%s\n' "$inventory" > "$scratch/objects.json"
+"$compose" exec -T db pg_dump -Fc -U miprism --snapshot="$db_snapshot" miprism > "$scratch/database.dump"
+"$compose" exec -T api python -m miprism_web.manage backup-files < "$scratch/objects.json" > "$scratch/storage.tar"
+printf '\n' >&"${SNAPSHOT[1]}"
+wait "$snapshot_pid"
+snapshot_pid=
+tar -C "$scratch" -cf - database.dump storage.tar | age -R /etc/miprism-web/backup-recipient > "$scratch/encrypted"
+chown "$operator:$(id -gn "$operator")" "$scratch/encrypted"
+mv "$scratch/encrypted" "$target"
+find "$directory" -maxdepth 1 -type f \( -name 'miprism-*.dump.age' -o -name 'miprism-*.tar.age' \) -mtime +21 -delete
+"$compose" exec -T api python -m miprism_web.manage cleanup
+"$compose" exec -T api python -m miprism_web.manage gc --apply
 printf 'Encrypted snapshot written to %s\n' "$target"

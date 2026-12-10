@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 POLICY = "community-policy-v1"
@@ -10,6 +11,8 @@ MAX_EXPANDED = 64 * 1024 * 1024
 MAX_TASKS = 10_000
 MAX_RUNS = 20_000
 MAX_EXPORT = 10_000
+MAX_BROWSER_PACKAGE = 64 * 1024 * 1024
+MAX_BLOB_REFS = 20_000
 
 
 @dataclass(frozen=True)
@@ -22,6 +25,11 @@ class Settings:
     admin_id: int = 139349441
     dev_auth: bool = False
     uploads_enabled: bool = True
+    mbp12_enabled: bool = False
+    storage: Path = Path("/var/lib/miprism-web")
+    package_bytes: int = 256 * 1024**2
+    expanded_blob_bytes: int = 1024 * 1024**2
+    storage_reserve: int = 1024 * 1024**2
 
     @property
     def secure(self) -> bool:
@@ -52,4 +60,9 @@ class Settings:
             admin_id=int(os.getenv("MIPRISM_GITHUB_ADMIN_ID", "139349441")),
             dev_auth=development,
             uploads_enabled=os.getenv("MIPRISM_UPLOADS_ENABLED", "1") == "1",
+            mbp12_enabled=os.getenv("MIPRISM_MBP12_ENABLED", "0") == "1",
+            storage=Path(os.getenv("MIPRISM_STORAGE", "/var/lib/miprism-web")),
+            package_bytes=int(os.getenv("MIPRISM_PACKAGE_BYTES", str(256 * 1024**2))),
+            expanded_blob_bytes=int(os.getenv("MIPRISM_EXPANDED_BLOB_BYTES", str(1024 * 1024**2))),
+            storage_reserve=int(os.getenv("MIPRISM_STORAGE_RESERVE", str(1024 * 1024**2))),
         )

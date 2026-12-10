@@ -13,11 +13,12 @@ export default async function Datasets() {
     <Heading title="Datasets">Versioned benchmark releases with provenance and file checksums.</Heading>
     <Panel title="Live exports">
       <p>Download the latest public collection or apply filters from Benchmarks before exporting.</p>
-      <div className="toolbar"><Button asChild><a href="/api/v1/exports/csv?view=all"><Download size={14} />CSV</a></Button>
-        <Button asChild><a href="/api/v1/exports/jsonl?view=all"><Download size={14} />JSONL</a></Button></div>
+      <div className="toolbar"><Button asChild><a href="/api/v1/observability/exports/csv?view=all"><Download size={14} />CSV</a></Button>
+        <Button asChild><a href="/api/v1/observability/exports/jsonl?view=all"><Download size={14} />JSONL</a></Button></div>
     </Panel>
     {releases.items.length ? releases.items.map((version) => <Panel title={version.version} key={version.version}>
-      <p>{number(version.counts.runs)} observations · MBP {(version.protocol_versions ?? [version.protocol_version]).join(", ")} · {version.assessment_version} · {day(version.generated_at)}</p>
+      <p>{number(version.counts.benchmark_runs ?? version.counts.runs)} observations · MBP {(version.protocol_versions ?? [version.protocol_version]).join(", ")} · {version.assessment_version} · {day(version.generated_at)}
+        {version.format === "typed-parquet-v1" && " · Typed Parquet"}</p>
       <p><a href={version.license}>CC BY 4.0</a> · SHA-256 <span className="mono">{version.archive_sha256}</span></p>
       <div className="toolbar">
         {version.withdrawn_at ? <><Status value="withdrawn" /><span className="muted">{day(version.withdrawn_at)}</span></>

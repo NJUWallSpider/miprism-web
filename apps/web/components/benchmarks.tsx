@@ -10,6 +10,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Empty, Pager, Status } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { cpuLabel, decimal, gap, gib, human, number, shortDate, solver } from "@/lib/format";
+import { coverageName } from "@/lib/observability";
 import type { Facets, RunPage, RunSummary } from "@/lib/types";
 
 const column = createColumnHelper<RunSummary>();
@@ -21,11 +22,22 @@ const advanced = [
   ["max_ram", "Max host RAM (GiB)"], ["max_time_limit", "Max solver limit (s)"],
   ["max_wall_limit", "Max wall limit (s)"], ["max_memory_limit", "Max memory limit (GiB)"],
   ["max_target_gap", "Max requested gap (fraction)"], ["seed", "Requested seed"], ["config_id", "Configuration ID"],
+  ["l1_min", "L1 minimum"], ["l1_max", "L1 maximum"], ["l2_min", "L2 minimum"], ["l2_max", "L2 maximum"],
 ];
+const qualityControls = [["feature_status", "L1 coverage"], ["coverage", "L2 coverage"],
+  ["obs_profile", "Observation profile"], ["mode", "Execution mode"], ["feature_registry", "Feature registry"],
+  ["reader_build", "Reader build"], ["metric_registry", "Metric registry"], ["source", "Source"], ["scope", "Scope"]];
+const metrics = {
+  l1: ["size.density", "vars.binary.fraction", "degree.row_nnz.p50", "degree.col_nnz.p99",
+    "graph.components", "matrix.abs_nonzero_coef.max"],
+  l2: ["search_nodes", "lp_iterations", "presolve_ns", "root_ns", "first_incumbent_ns", "first_target_ns"],
+};
+
+function runLink(row: RunSummary) { return "/runs/" + row.public_id + (row.profile_id ? "?profile=" + row.profile_id : ""); }
 
 const fields = [
   column.accessor((row) => row.instance.name, {
-    id: "instance", header: "Instance", cell: ({ row, getValue }) => <Link href={"/runs/" + row.original.public_id}>{getValue()}</Link>,
+    id: "instance", header: "Instance", cell: ({ row, getValue }) => <Link href={runLink(row.original)}>{getValue()}</Link>,
   }),
   column.display({ id: "size", header: "Rows / Cols", cell: ({ row }) =>
     <span title={"Nonzeros " + number(row.original.nnz)}>{number(row.original.rows)} / {number(row.original.cols)}</span>,
@@ -42,6 +54,9 @@ const fields = [
   column.accessor("peak_memory_bytes", { id: "peak", header: "Peak (GiB)", cell: ({ getValue }) => gib(getValue()) }),
   column.accessor("gap", { header: "Gap", cell: ({ getValue }) => gap(getValue()) }),
   column.accessor("status", { header: "Status", cell: ({ getValue }) => <Status value={getValue()} /> }),
+  column.accessor("feature_status", { header: "L1", cell: ({ getValue }) => coverageName(getValue() ?? "legacy") }),
+  column.accessor("coverage", { header: "L2", cell: ({ getValue, row }) =>
+    <Link href={runLink(row.original)} title={row.original.obs_profile ?? undefined}>{coverageName(getValue() ?? "legacy")}</Link> }),
   column.accessor("published_at", { id: "published", header: "Published", cell: ({ getValue }) =>
     <time dateTime={getValue()} title={getValue()}>{shortDate(getValue())}</time>,
   }),
@@ -51,9 +66,10 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
   const router = useRouter();
   const params = new URLSearchParams(query);
   const [selected, setSelected] = useState<string[]>([]);
+  const [selectedProfiles, setSelectedProfiles] = useState<Record<string, string>>({});
   const [showAdvanced, setShowAdvanced] = useState(
     advanced.some(([key]) => params.has(key)) ||
-    ["include_unknown", "version", "container", "target_met"].some((key) => params.has(key)),
+    ["include_unknown", "version", "container", "target_met", "l1_metric", "l2_metric", ...qualityControls.map(([key]) => key)].some(key => params.has(key)),
   );
   const [pending, setPending] = useState(false);
 
@@ -61,13 +77,21 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
     try {
       const stored: unknown = JSON.parse(sessionStorage.getItem("miprism-compare") || "[]");
       if (Array.isArray(stored)) setSelected(stored.filter((id) => typeof id === "string").slice(0, 4));
+      const variants = JSON.parse(sessionStorage.getItem("miprism-compare-profiles") || "{}");
+      if (typeof variants === "object" && variants) setSelectedProfiles(variants);
     } catch { /* storage is optional */ }
   }, []);
 
-  function toggle(id: string) {
+  function toggle(id: string, profile?: string | null) {
     const ids = selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id].slice(0, 4);
+    const profiles = {...selectedProfiles};
+    if (profile && ids.includes(id)) profiles[id] = profile; else delete profiles[id];
     setSelected(ids);
-    try { sessionStorage.setItem("miprism-compare", JSON.stringify(ids)); } catch { /* storage is optional */ }
+    setSelectedProfiles(profiles);
+    try {
+      sessionStorage.setItem("miprism-compare", JSON.stringify(ids));
+      sessionStorage.setItem("miprism-compare-profiles", JSON.stringify(profiles));
+    } catch { /* storage is optional */ }
   }
 
   function url(key: string, value?: string) {
@@ -83,12 +107,13 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
     for (const [key, value] of new FormData(event.currentTarget)) {
       if (typeof value === "string" && value.trim()) output.set(key, value.trim());
     }
-    for (const name of ["sort", "view", "limit"]) {
+    for (const name of ["sort", "view", "limit", "profile_mode", "profile_id", "instance"]) {
       const current = params.get(name);
       if (current) output.set(name, current);
     }
     if (!showAdvanced) {
-      for (const key of [...advanced.map(([item]) => item), "version", "container", "target_met", "include_unknown"]) {
+      for (const key of [...advanced.map(([item]) => item), ...qualityControls.map(([key]) => key),
+        "version", "container", "target_met", "include_unknown", "l1_metric", "l2_metric"]) {
         const value = params.get(key);
         if (value) output.set(key, value);
       }
@@ -105,16 +130,18 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
         const item = row.original;
         const checked = selected.includes(item.public_id);
         return <input type="checkbox" aria-label={"Compare " + item.instance.name + " run " + item.public_id.slice(0, 8)}
-          checked={checked} disabled={!checked && selected.length >= 4} onChange={() => toggle(item.public_id)} />;
+          checked={checked} disabled={!checked && selected.length >= 4} onChange={() => toggle(item.public_id, item.profile_id)} />;
       } }),
       ...fields,
     ],
-    getRowId: (row) => row.public_id,
+    getRowId: (row) => row.public_id + "/" + (row.profile_id ?? row.experiment_id),
     getCoreRowModel: getCoreRowModel(),
     manualPagination: true, manualFiltering: true, manualSorting: true,
   });
   const exportParams = new URLSearchParams(query);
   exportParams.delete("cursor");
+  const compareParams = new URLSearchParams({ids: selected.join(",")});
+  for (const id of selected) if (selectedProfiles[id]) compareParams.set("p_" + id, selectedProfiles[id]);
   const optionLabel = (key: string, value: string | number) =>
     key === "solver" ? solver(String(value)) : key === "cpu" ? cpuLabel(String(value)) : human(String(value));
 
@@ -143,7 +170,13 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
       {showAdvanced && <div className="advanced">
         {advanced.map(([key, label]) => <label className="form-field" key={key}>{label}<input
           name={key} defaultValue={params.get(key) || ""}
-          type={key === "config_id" ? "text" : "number"} min="0" step={key.startsWith("max_") || key.endsWith("_ram") ? "any" : "1"} /></label>)}
+          type={key === "config_id" ? "text" : "number"} min={key.startsWith("l1_") ? undefined : "0"}
+          step={key.startsWith("l1_") || key.startsWith("max_") || key.endsWith("_ram") ? "any" : "1"} /></label>)}
+        {qualityControls.map(([key, label]) => <label className="form-field" key={key}>{label}{dropdown(key, label)}</label>)}
+        {Object.entries(metrics).map(([level, keys]) => <label className="form-field" key={level}>{level.toUpperCase()} metric
+          <select name={level + "_metric"} defaultValue={params.get(level + "_metric") || ""}>
+            <option value="">Select metric</option>{keys.map(key => <option key={key}>{key}</option>)}
+          </select></label>)}
         <label className="form-field">Actual solver version{dropdown("version", "Versions")}</label>
         <label className="form-field">Container<select name="container" defaultValue={params.get("container") || ""}>
           <option value="">All</option><option value="true">Yes</option><option value="false">No</option></select></label>
@@ -159,9 +192,12 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
           <Link href={url("view", id === "primary" ? undefined : id)}>{title}</Link>
         </Button>)}
       <span className="spacer" />
+      <Button asChild><Link href={url("profile_mode", params.get("profile_mode") === "all" ? undefined : "all")}>
+        {params.get("profile_mode") === "all" ? "One profile per run" : "All profiles"}</Link></Button>
       <Button asChild><Link href="/benchmarks">Clear filters</Link></Button>
-      <Button asChild><a href={"/api/v1/exports/csv?" + exportParams}><Download size={13} />Export CSV</a></Button>
-      {selected.length >= 2 ? <Button asChild variant="primary"><Link href={"/compare?ids=" + selected.join(",")}>
+      <Button asChild><a href={"/api/v1/observability/exports/csv?" + exportParams}><Download size={13} />Export CSV</a></Button>
+      <Button asChild><a href={"/api/v1/observability/exports/jsonl?" + exportParams}>JSONL</a></Button>
+      {selected.length >= 2 ? <Button asChild variant="primary"><Link href={"/compare?" + compareParams}>
         Compare ({selected.length})</Link></Button> : <Button variant="primary" disabled>Compare ({selected.length})</Button>}
       {selected.length > 0 && <button className="sort muted" aria-label="Clear comparison" onClick={() => {
         setSelected([]);
@@ -187,7 +223,7 @@ export function Benchmarks({ result, facets, query }: { result: RunPage; facets:
             </th>;
           })}
         </tr>)}</thead>
-        <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id} className={selected.includes(row.id) ? "picked" : undefined}>
+        <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id} className={selected.includes(row.original.public_id) ? "picked" : undefined}>
           {row.getVisibleCells().map((cell) => <td key={cell.id} className={
             ["size", "threads", "wall", "peak", "gap"].includes(cell.column.id) ? "right" : undefined}>
             {flexRender(cell.column.columnDef.cell, cell.getContext())}

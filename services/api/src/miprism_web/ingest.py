@@ -122,6 +122,9 @@ def receipt_document(row, origin):
     }
     if row["state"] == "published":
         result["experiment_url"] = f'{origin}/experiments/{row["experiment_id"]}'
+    if row.get("protocol_version") == "1.2":
+        result.update(protocol_version="1.2", account_id=str(row["owner_id"]),
+                      consent_version=row["consent_version"], blobs=row["blobs"])
     return result
 
 
@@ -131,91 +134,116 @@ def receipt_card(row, origin):
         "published_at": wire_time(row["published_at"]) if row["published_at"] else None,
         "attribution": row["attribution"],
         "consent_version": row["consent_version"],
-        "custom_suite": row.get("custom_suite"),
+        "custom_suite": row.get("custom_suite"), "package_summary": row.get("package_summary"),
     }
 
 
-def register_custom_instances(db, instances):
-    members = [
-        {"id": item["instance_id"], "name": item["name"], "size": item["uncompressed_bytes"]}
-        for item in instances
-    ]
-    source = "jsonb_to_recordset(CAST(:members AS jsonb)) AS x(id text, name text, size bigint)"
-    query(db, f"""
-        INSERT INTO catalog_instances (id, name, uncompressed_bytes)
-        SELECT x.id, x.name, x.size FROM {source} ORDER BY x.id ON CONFLICT (id) DO NOTHING
-    """, members=json_text(members))
-    inconsistent = query(db, f"""
+def check_catalog_identity(db, experiment):
+    inconsistent = query(db, """
         SELECT EXISTS (
-            SELECT 1 FROM {source} JOIN catalog_instances i ON i.id = x.id
-            WHERE i.uncompressed_bytes <> x.size
+            SELECT 1 FROM experiment_instances x JOIN catalog_instances i ON i.id = x.instance_id
+            WHERE x.experiment_id = :experiment
+            AND EXISTS (SELECT 1 FROM catalog_entries c WHERE c.instance_id = i.id)
+            AND i.uncompressed_bytes <> (x.payload->>'uncompressed_bytes')::bigint
         )
-    """, members=json_text(members)).scalar_one()
+    """, experiment=experiment).scalar_one()
     if inconsistent:
-        raise Problem(422, "instance_size", "An instance size differs from its registered content ID.")
+        raise Problem(409, "instance_size", "An instance size differs from its registered content ID.")
 
 
-def accept(db, owner, projection, raw, public_zip, consent, origin):
-    bundle = projection["bundle_id"]
-    declaration = projection["experiment"]
-    client = declaration["experiment_id"]
-    owner_id = owner["id"]
+def lock(db, scope):
     query(db, "SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))",
-          scope=f"experiment:{owner_id}:{client}")
-    prior = one(db, """
-        SELECT r.*, e.client_id FROM receipts r JOIN experiments e ON r.experiment_id = e.id
+          scope=scope)
+
+
+def find_receipt(db, owner_id, bundle):
+    return one(db, """
+        SELECT r.*, e.client_id, b.protocol_version, p.blobs, p.summary AS package_summary
+        FROM receipts r JOIN experiments e ON r.experiment_id = e.id
+        JOIN bundles b USING (bundle_id) LEFT JOIN mbp12_packages p USING (bundle_id)
         WHERE r.owner_id = :owner AND r.bundle_id = :bundle
     """, owner=owner_id, bundle=bundle)
-    if prior is not None:
-        if consent not in {prior["consent_version"], POLICY}:
-            raise Problem(403, "consent_required", "Confirm the publication policy version.")
-        return receipt_document(prior, origin), False
-    if consent != POLICY:
-        raise Problem(403, "consent_required", "Confirm the current publication policy version.")
-    plan = digest(canonical({
+
+
+def store_snapshot(db, owner_id, projection):
+    declaration = projection["experiment"]
+    client = declaration["experiment_id"]
+    lock(db, f"experiment:{owner_id}:{client}")
+    core_plan = digest(canonical({
         name: projection["manifest"]["files"][name]["sha256"] for name in PAYLOADS[:4]
     }))
+    family = "1.2" if projection["manifest"]["protocol_version"] == "1.2" else "legacy"
+    plan = projection["manifest"].get("plan_digest", core_plan)
     row = one(db, """
-        SELECT id, plan_digest FROM experiments WHERE owner_id = :owner AND client_id = :client
+        SELECT id, plan_digest, protocol_family FROM experiments WHERE owner_id = :owner AND client_id = :client
     """, owner=owner_id, client=client)
-    if row is not None and row["plan_digest"] != plan:
+    if row is not None and (row["plan_digest"] != plan or row["protocol_family"] != family):
         raise conflict()
     experiment = row["id"] if row else uuid4()
-    if row is None:
-        if declaration.get("custom_suite"):
-            register_custom_instances(db, projection["instances"])
-        encoded = canonical(declaration)
-        query(db, """
-            INSERT INTO experiments (id, owner_id, client_id, plan_digest, jcs, payload)
-            VALUES (:id, :owner, :client, :digest, :jcs, CAST(:text AS jsonb))
-        """, id=experiment, owner=owner_id, client=client, digest=plan, jcs=encoded, text=encoded.decode())
-        store_plan(db, experiment, projection)
     try:
+        if row is None:
+            encoded = canonical(declaration)
+            query(db, """
+                INSERT INTO experiments (id, owner_id, client_id, plan_digest, jcs, payload, protocol_family)
+                VALUES (:id, :owner, :client, :digest, :jcs, CAST(:text AS jsonb), :family)
+            """, id=experiment, owner=owner_id, client=client, digest=plan, jcs=encoded,
+                  text=encoded.decode(), family=family)
+            store_plan(db, experiment, projection)
         store_objects(db, ENV, [{"environment_id": item["environment_id"], "jcs": canonical(item).decode()}
                                 for item in projection["environments"]], experiment)
-        snapshot_runs(db, experiment, projection, plan)
+        snapshot_runs(db, experiment, projection, core_plan)
     except IntegrityError as error:
         raise conflict() from error
+    return experiment
+
+
+def store_bundle(db, projection):
     query(db, """
-        INSERT INTO archives (bundle_id, manifest, sha256, public_zip)
-        VALUES (:bundle, CAST(:manifest AS jsonb), :hash, :zip)
+        INSERT INTO bundles (bundle_id, protocol_version, manifest)
+        VALUES (:bundle, :protocol, CAST(:manifest AS jsonb))
         ON CONFLICT (bundle_id) DO NOTHING
-    """, bundle=bundle, manifest=json_text(projection["manifest"]),
-          hash=hashlib.sha256(public_zip).hexdigest(), zip=public_zip)
+    """, bundle=projection["bundle_id"], protocol=projection["manifest"]["protocol_version"],
+          manifest=json_text(projection["manifest"]))
+
+
+def store_receipt(db, owner, experiment, projection, consent):
     identifier = uuid4()
     row = one(db, """
         INSERT INTO receipts (id, owner_id, experiment_id, bundle_id, consent_version, policy_version,
             attribution, tasks, runs, environments)
         VALUES (:id, :owner, :experiment, :bundle, :consent, :policy, :attribution, :tasks, :runs, :envs)
         RETURNING *, CAST(:client AS uuid) AS client_id
-    """, id=identifier, owner=owner_id, experiment=experiment, bundle=bundle, client=client,
+    """, id=identifier, owner=owner["id"], experiment=experiment, bundle=projection["bundle_id"],
+          client=projection["experiment"]["experiment_id"],
           consent=consent, policy=POLICY_VERSION, attribution=owner.get("attribution") or "Anonymous",
           tasks=len(projection["tasks"]), runs=len(projection["runs"]),
           envs=len(projection["environments"]))
-    query(db, "INSERT INTO receipt_archives VALUES (:id, :hash, :zip)", id=identifier,
-          hash=hashlib.sha256(raw).hexdigest(), zip=raw)
     query(db, """
         INSERT INTO bundle_runs (receipt_id, experiment_id, run_id)
         SELECT :receipt, :experiment, unnest(CAST(:ids AS uuid[]))
     """, receipt=identifier, experiment=experiment, ids=[item["run_id"] for item in projection["runs"]])
+    return row
+
+
+def accept(db, owner, projection, raw, public_zip, consent, origin):
+    bundle = projection["bundle_id"]
+    lock(db, f"bundle:{owner['id']}:{bundle}")
+    prior = find_receipt(db, owner["id"], bundle)
+    if prior is not None:
+        if consent not in {prior["consent_version"], POLICY}:
+            raise Problem(403, "consent_required", "Confirm the publication policy version.")
+        return receipt_document(prior, origin), False
+    if consent != POLICY:
+        raise Problem(403, "consent_required", "Confirm the current publication policy version.")
+    experiment = store_snapshot(db, owner["id"], projection)
+    store_bundle(db, projection)
+    query(db, """
+        INSERT INTO archives (bundle_id, manifest, sha256, public_zip)
+        VALUES (:bundle, CAST(:manifest AS jsonb), :hash, :zip)
+        ON CONFLICT (bundle_id) DO NOTHING
+    """, bundle=bundle, manifest=json_text(projection["manifest"]),
+          hash=hashlib.sha256(public_zip).hexdigest(), zip=public_zip)
+    row = store_receipt(db, owner, experiment, projection, consent)
+    query(db, "INSERT INTO receipt_archives VALUES (:id, :hash, :zip)", id=row["id"],
+          hash=hashlib.sha256(raw).hexdigest(), zip=raw)
     return receipt_document(row, origin), True

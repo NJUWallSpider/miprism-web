@@ -79,3 +79,44 @@ test("a reviewed upload can be filtered, compared, exported, and withdrawn", asy
     await expect(page.getByRole("option").filter({hasText: suite})).toHaveCount(0);
   }
 });
+
+test("approved MBP 1.2 profiles are visible and downloadable", async ({page, context, baseURL}) => {
+  const fixture = process.env.MIPRISM_E2E_PACKAGE;
+  test.skip(!fixture, "Use a public MBP 1.2 fixture from an isolated test deployment.");
+  const login = await context.request.post("/api/v1/auth/dev", {headers: {Origin: baseURL!}, maxRedirects: 0});
+  expect(login.status()).toBe(303);
+  await page.goto("/contribute");
+  await page.getByLabel("MBP ZIP").setInputFiles(fixture!);
+  await page.getByRole("button", {name: "Preview bundle"}).click();
+  await expect(page.getByText("L2 disclosure", {exact: true})).toBeVisible();
+  const id = await page.getByText(/^sha256:[0-9a-f]{64}$/).first().textContent();
+  await page.getByRole("checkbox", {name: /permission to publish/}).check();
+  await page.getByRole("button", {name: "Submit for review"}).click();
+  await expect(page.getByText("pending review", {exact: true})).toBeVisible();
+  const file = "/api/v1/bundles/" + id + "/download";
+  expect((await context.request.get(file)).status()).toBe(404);
+  await page.goto("/admin/review");
+  await page.locator(".panel").filter({hasText: id!}).getByRole("button", {name: "Approve", exact: true}).click();
+  await expect(page.getByText("Review recorded.")).toBeVisible();
+  expect((await context.request.get(file)).ok()).toBe(true);
+  const list = await (await context.request.get("/api/v1/observability/runs?view=all&coverage=complete")).json();
+  const row = list.items.find((item: {bundle_id: string}) => item.bundle_id === id);
+  expect(row?.profile_id).toBeTruthy();
+  await page.goto("/runs/" + row.public_id + "?profile=" + row.profile_id);
+  await expect(page.getByRole("heading", {name: "Solver Run Profile"})).toBeVisible();
+  await expect(page.getByRole("slider", {name: "Time cursor"})).toBeVisible();
+  await page.getByRole("button", {name: "Events", exact: true}).click();
+  await expect(page.getByRole("table")).toBeVisible();
+  await page.getByRole("button", {name: "Data", exact: true}).click();
+  await expect(page.getByRole("link", {name: "Download MBP package"})).toBeVisible();
+  await page.getByRole("link", {name: "Model profile", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "Instance Profile"})).toBeVisible();
+  await page.getByRole("searchbox", {name: "Search feature keys"}).fill("size.rows");
+  await expect(page.getByText("size.rows", {exact: true})).toBeVisible();
+  await page.goto("/account");
+  const receipt = page.getByRole("row").filter({hasText: id!.slice(0, 24)});
+  await receipt.getByRole("button", {name: "Withdraw", exact: true}).click();
+  await receipt.getByRole("button", {name: "Confirm withdrawal"}).click();
+  await expect(receipt.getByText("withdrawn", {exact: true})).toBeVisible();
+  expect((await context.request.get(file)).status()).toBe(404);
+});

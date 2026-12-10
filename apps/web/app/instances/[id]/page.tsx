@@ -1,24 +1,50 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+import { notFound } from "next/navigation";
 import { Empty, Heading, Panel, Status } from "@/components/common";
+import { InstanceProfile } from "@/components/observability/instance-profile";
 import { Button } from "@/components/ui/button";
 import { api, detail } from "@/lib/api";
 import { decimal, gap, number, solver } from "@/lib/format";
-import type { InstanceDetail, RunPage } from "@/lib/types";
+import { coverageName, featurePath, type FeatureDetail, type FeatureItem, type FeatureRegistry } from "@/lib/observability";
+import type { InstanceDetail, RunPage, SearchParams } from "@/lib/types";
 
 export const metadata = { title: "Instance detail" };
 
-export default async function InstancePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function InstancePage({ params, searchParams }: {
+  params: Promise<{ id: string }>; searchParams: Promise<SearchParams>;
+}) {
+  const id = (await params).id.replace(/^sha256%3a/i, "sha256:");
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) notFound();
   const item = await detail<InstanceDetail>("/instances/" + encodeURIComponent(id));
   const filters = new URLSearchParams({ instance: id, view: "all", limit: "10" });
-  const runs = await api<RunPage>("/runs?" + filters);
+  const base = "/instances/" + encodeURIComponent(id);
+  const selected = (await searchParams).feature;
+  const [runs, available] = await Promise.all([
+    api<RunPage>("/runs?" + filters),
+    api<{items: FeatureItem[]; statuses: string[]}>(base + "/features"),
+  ]);
+  const chosen = typeof selected === "string" ? selected.replace(/^sha256%3a/i, "sha256:") : available.items[0]?.feature_id;
+  const feature = chosen ? await detail<FeatureDetail>(featurePath(id, chosen)) : null;
+  const registry = feature ? await api<FeatureRegistry>("/registries/feature/" + feature.registry_digest) : null;
   return <>
     <Link href="/instances" className="back"><ArrowLeft size={13} />Instances</Link>
-    <Heading title={item.name} action={<Button asChild><Link href={"/benchmarks?" + filters}>Filter Benchmarks</Link></Button>}>
-      {number(item.uncompressed_bytes)} uncompressed MPS bytes
+    <Heading title={feature ? "Instance Profile" : item.name} action={<Button asChild><Link href={"/benchmarks?" + filters}>Filter Benchmarks</Link></Button>}>
+      {item.name} · {number(item.uncompressed_bytes)} uncompressed MPS bytes
     </Heading>
     <p className="mono">{item.id}</p>
+    {feature && registry ? <>
+      <form className="toolbar" action={base}>
+        <select name="feature" aria-label="Feature profile" defaultValue={chosen}>
+          {(!available.items.some(item => item.feature_id === chosen) ? [feature, ...available.items] : available.items).map(item =>
+            <option key={item.feature_id} value={item.feature_id}>{coverageName(item.status)} · {item.reader.version} · {item.feature_id.slice(7, 17)}</option>)}
+        </select><Button>View feature profile</Button>
+        <Link href={"/experiments/" + feature.provenance.experiment_id}>Source experiment</Link>
+      </form>
+      <InstanceProfile feature={feature} registry={registry} />
+    </> : <p className="notice">{available.statuses.length
+      ? "Feature coverage · " + available.statuses.map(coverageName).join(", ")
+      : "No public feature artifacts for this instance."}</p>}
     <Panel title="Catalog registrations"><div className="table-wrap"><table className="table"><thead><tr>
       <th>Suite</th><th>Version</th><th>Entry</th><th>Source</th>
     </tr></thead><tbody>{item.catalog.map((row) => <tr key={row.manifest_digest + row.name}>

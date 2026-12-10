@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Request
 
 from miprism_web.db import many, one, wire_time
+from miprism_web.downloads import package_response
 from miprism_web.errors import missing
 from miprism_web.explorer import attachment
 
@@ -58,8 +59,10 @@ def experiment(request: Request, experiment_id: UUID):
         if row is None:
             raise missing()
         snapshots = many(db, """
-            SELECT r.bundle_id, r.published_at, r.attribution, r.runs, a.sha256
-            FROM receipts r JOIN archives a USING (bundle_id)
+            SELECT r.bundle_id, r.published_at, r.attribution, r.runs, b.protocol_version,
+                COALESCE(a.sha256, m.index_sha256) AS sha256
+            FROM receipts r JOIN bundles b USING (bundle_id)
+            LEFT JOIN archives a USING (bundle_id) LEFT JOIN mbp12_packages m USING (bundle_id)
             WHERE r.experiment_id = :id AND r.state = 'published' ORDER BY r.published_at DESC
         """, id=experiment_id)
         configs = many(db, """
@@ -77,11 +80,27 @@ def experiment(request: Request, experiment_id: UUID):
             FROM public_rows p JOIN runs r USING (experiment_id, run_id)
             WHERE p.experiment_id = :id GROUP BY outcome ORDER BY outcome
         """, id=experiment_id)
+        feature_coverage = many(db, """
+            SELECT status, count(DISTINCT instance_id) AS count
+            FROM approved_feature_receipts WHERE experiment_id = :id GROUP BY status
+        """, id=experiment_id)
+        profile_coverage = many(db, """
+            SELECT coalesce(r.coverage,'legacy') AS state,count(*) AS count
+            FROM public_rows p LEFT JOIN run_profiles r ON r.experiment_id = p.experiment_id AND r.run_id = p.run_id
+            AND EXISTS (SELECT 1 FROM approved_profile_receipts m WHERE m.profile_id = r.id)
+            WHERE p.experiment_id = :id GROUP BY state
+        """, id=experiment_id)
+        instance_count = one(db, """
+            SELECT count(*) AS count FROM experiment_instances WHERE experiment_id = :id
+        """, id=experiment_id)["count"]
     return {
         **experiment_item(row), "snapshots": [dict(item) for item in snapshots],
         "configurations": [item["item"] for item in configs],
         "environments": [item["item"] for item in environments],
         "outcomes": {item["outcome"]: item["count"] for item in outcomes},
+        "feature_coverage": {item["status"]: item["count"] for item in feature_coverage},
+        "profile_coverage": {item["state"]: item["count"] for item in profile_coverage},
+        "planned_instances": instance_count,
     }
 
 
@@ -110,7 +129,8 @@ def tasks(request: Request, experiment_id: UUID, page: Page = 1):
 
 
 @router.get("/instances")
-def instances(request: Request, page: Page = 1, q: Annotated[str, Query(max_length=150)] = ""):
+def instances(request: Request, page: Page = 1, q: Annotated[str, Query(max_length=150)] = "",
+              feature_status: Annotated[str | None, Query(max_length=32)] = None):
     from miprism_web.explorer import pattern
 
     with request.app.state.engine.connect() as db:
@@ -118,13 +138,18 @@ def instances(request: Request, page: Page = 1, q: Annotated[str, Query(max_leng
             SELECT i.*, (SELECT count(DISTINCT observation_id) FROM public_rows p
                 WHERE p.instance_id = i.id) AS runs,
                 (SELECT array_agg(DISTINCT e.label ORDER BY e.label) FROM public_catalog_entries e
-                 WHERE e.instance_id = i.id) AS suites
-            FROM catalog_instances i
+                 WHERE e.instance_id = i.id) AS suites,
+                array(SELECT DISTINCT e.status FROM approved_feature_receipts e
+                    WHERE e.instance_id = i.id ORDER BY e.status) AS feature_statuses
+            FROM public_instances i
             WHERE EXISTS (SELECT 1 FROM public_catalog_entries e WHERE e.instance_id = i.id)
             AND (lower(i.name) LIKE :search ESCAPE '!' OR i.id LIKE :prefix ESCAPE '!')
+            AND (CAST(:status AS text) IS NULL OR EXISTS (
+                SELECT 1 FROM approved_feature_receipts a WHERE a.instance_id = i.id AND a.status = :status
+            ))
             ORDER BY i.name, i.id LIMIT 51 OFFSET :skip
         """, search="%" + pattern(q) + "%", prefix="sha256:" + pattern(q.removeprefix("sha256:")) + "%",
-              skip=(page - 1) * 50)
+              status=feature_status, skip=(page - 1) * 50)
     return {"items": [dict(row) for row in rows[:50]], "has_more": len(rows) > 50}
 
 
@@ -138,7 +163,7 @@ def instance(request: Request, instance_id: str):
         """, id=instance_id)
         if not registry:
             raise missing()
-        item = one(db, "SELECT * FROM catalog_instances WHERE id = :id", id=instance_id)
+        item = one(db, "SELECT * FROM public_instances WHERE id = :id", id=instance_id)
         observations = many(db, """
             SELECT p.solver, r.payload->'model_observation' AS observation,
                 count(DISTINCT p.observation_id) AS runs
@@ -153,6 +178,19 @@ def instance(request: Request, instance_id: str):
 @router.get("/bundles/{bundle_id}/download")
 def bundle_download(request: Request, bundle_id: str):
     with request.app.state.engine.connect() as db:
+        package = one(db, """
+            SELECT m.*, a.id AS receipt_id FROM mbp12_packages m
+            JOIN LATERAL (
+                SELECT r.id FROM receipts r WHERE r.bundle_id = m.bundle_id AND r.state = 'published'
+                ORDER BY r.id LIMIT 1
+            ) a ON true WHERE m.bundle_id = :id
+        """, id=bundle_id)
+        if package is not None:
+            chunks = many(db, """
+                SELECT rb.sha256, b.stored_bytes FROM receipt_blobs rb JOIN blobs b USING (sha256)
+                WHERE rb.receipt_id = :receipt ORDER BY rb.sha256
+            """, receipt=package["receipt_id"])
+            return package_response(request.app.state.storage, package, chunks)
         data = one(db, """
             SELECT a.sha256, a.public_zip FROM archives a WHERE a.bundle_id = :id
             AND EXISTS (SELECT 1 FROM receipts r WHERE r.bundle_id = a.bundle_id AND r.state = 'published')

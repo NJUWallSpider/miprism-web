@@ -59,6 +59,14 @@ export function ReviewPanel({ items, csrf, view }: { items: ReviewItem[]; csrf: 
         ["Attempted / planned", item.attempted + "/" + item.accepted.tasks], ["Attempts", item.accepted.runs],
         ["Environments", item.accepted.environments], ["Already published observations", item.duplicates],
       ]} />
+      {item.package_summary && <Fields values={[
+        ["Protocol", "MBP " + item.protocol_version], ["L1 features", item.package_summary.features],
+        ["L2 coverage", item.package_summary.coverage], ["Disclosure", item.package_summary.disclosure],
+        ["Trace sources", item.package_summary.sources.join(", ")], ["Counter scopes", item.package_summary.scopes.join(", ")],
+        ["Terminal outcomes", item.package_summary.outcomes], ["Compressed index bytes", item.package_summary.index_bytes],
+        ["Compressed block bytes", item.package_summary.blob_bytes], ["Expanded block bytes", item.package_summary.expanded_bytes],
+      ]} />}
+      {item.package_summary && <details><summary>Frozen observation capabilities</summary><JsonBlock value={item.package_summary.observation_plan} /></details>}
       <details><summary>Manifest and review history</summary><JsonBlock value={{manifest: item.manifest, history: item.history}} /></details>
       {item.publication_state !== "rejected" && <form className="toolbar" onSubmit={(event) => mutate(event, "/admin/receipts/" + item.receipt_id)}>
         <input className="search" name="reason" aria-label="Review reason" maxLength={400} placeholder="Reason for rejection or withdrawal" />

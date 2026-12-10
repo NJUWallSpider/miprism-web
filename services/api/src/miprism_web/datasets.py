@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 
 from miprism_web.assessment import TARGET
 from miprism_web.db import json_text, many, one, query, wire_time
+from miprism_web.downloads import stream_file
 from miprism_web.errors import Problem, missing
 from miprism_web.explorer import attachment
 from miprism_web.moderation import visibility_lock
@@ -25,7 +26,7 @@ TABLES = {
     """,
     "instances": """
         SELECT DISTINCT t.instance_id AS id, to_jsonb(i) AS payload FROM tasks t
-        JOIN catalog_instances i ON i.id = t.instance_id
+        JOIN public_instances i ON i.id = t.instance_id
         WHERE EXISTS (SELECT 1 FROM receipts r WHERE r.experiment_id = t.experiment_id AND r.state = 'published')
         ORDER BY id
     """,
@@ -72,7 +73,7 @@ TABLES = {
                 'observations', (SELECT jsonb_agg(rr.observation_id ORDER BY rr.task_id, rr.attempt_no)
                    FROM bundle_runs b JOIN runs rr USING (experiment_id, run_id)
                    WHERE b.receipt_id = r.id))
-            AS payload FROM receipts r JOIN archives a USING (bundle_id) WHERE r.state = 'published'
+            AS payload FROM receipts r JOIN bundles a USING (bundle_id) WHERE r.state = 'published'
         ORDER BY id
     """,
 }
@@ -139,7 +140,7 @@ def create(engine, version):
             raise ValueError("Publish at least one reviewed snapshot before creating a release.")
         protocols = [row["version"] for row in many(db, """
             SELECT DISTINCT a.manifest->>'protocol_version' AS version
-            FROM receipts r JOIN archives a USING (bundle_id)
+            FROM receipts r JOIN bundles a USING (bundle_id)
             WHERE r.state = 'published' ORDER BY version
         """)]
         directory = Path(scratch) / "contents"
@@ -198,12 +199,16 @@ def manifest(request: Request, version: str):
 def download(request: Request, version: str):
     with request.app.state.engine.connect() as db:
         row = one(db, """
-            SELECT archive, meta->>'archive_sha256' AS sha256, withdrawn_at
+            SELECT archive, file_sha256, (meta->>'archive_bytes')::bigint AS size,
+                meta->>'archive_sha256' AS sha256, withdrawn_at
             FROM dataset_releases WHERE version = :version
         """, version=version)
     if row is None:
         raise missing()
     if row["withdrawn_at"] is not None:
         raise Problem(410, "dataset_withdrawn", "This dataset version has been withdrawn.")
+    if row["file_sha256"]:
+        return stream_file(request.app.state.storage, "release", row["file_sha256"], row["size"],
+                           f"miprism-community-{version}.zip", row["sha256"])
     return attachment(row["archive"], f"miprism-community-{version}.zip",
                       **{"X-Archive-SHA256": row["sha256"]})

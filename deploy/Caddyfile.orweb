@@ -21,14 +21,23 @@ https://{$MIPRISM_PUBLIC_IP} {
         Content-Security-Policy "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
         -Server
     }
-    request_body {
+    @wrapper path /api/v1/account/package-previews
+    @blob path /api/v1/bundles/sessions/*/blobs/*
+    @index not path /api/v1/account/package-previews /api/v1/bundles/sessions/*/blobs/*
+    request_body @wrapper {
+        max_size 64MiB
+    }
+    request_body @blob {
+        max_size 5MiB
+    }
+    request_body @index {
         max_size 16MiB
     }
     @api path /api/v1/* /healthz /readyz
     handle @api {
         reverse_proxy api:8000
     }
-    @runner_wheel path /downloads/miprism-0.1.0-py3-none-any.whl /downloads/miprism-0.1.1-py3-none-any.whl /downloads/miprism-0.1.2-py3-none-any.whl
+    @runner_wheel path /downloads/miprism-0.1.0-py3-none-any.whl /downloads/miprism-0.1.1-py3-none-any.whl /downloads/miprism-0.1.2-py3-none-any.whl /downloads/miprism-0.2.0-py3-none-any.whl
     handle @runner_wheel {
         uri strip_prefix /downloads
         root * /data/runner

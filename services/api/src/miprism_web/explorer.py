@@ -68,7 +68,7 @@ FilterQuery = Annotated[Filters, Query()]
 
 
 def signature(filters: Filters) -> str:
-    body = json_text(filters.model_dump(exclude={"cursor"})).encode()
+    body = json_text(filters.model_dump(mode="json", exclude={"cursor"})).encode()
     return hashlib.sha256(b"miprism-cursor-v2\x00" + body).hexdigest()
 
 
@@ -296,7 +296,7 @@ def facets(request: Request, filters: FilterQuery):
     return output
 
 
-def run_details(db, identifier):
+def run_details(db, identifier, *, experiment=None):
     row = one(db, """
         SELECT p.*, r.payload AS run, i.payload AS instance_payload, c.payload AS configuration,
             t.payload AS task, e.payload AS environment, a.payload AS assessment
@@ -306,8 +306,9 @@ def run_details(db, identifier):
         JOIN experiment_instances i ON i.experiment_id = p.experiment_id AND i.instance_id = t.instance_id
         JOIN environments e ON e.experiment_id = p.experiment_id AND e.environment_id = r.environment_id
         JOIN assessments a ON a.observation_id = p.observation_id AND a.version = :version AND a.target = :target
-        WHERE p.observation_id = :id ORDER BY p.experiment_id LIMIT 1
-    """, id=identifier, version=ASSESSMENT, target=TARGET)
+        WHERE p.observation_id = :id AND (CAST(:experiment AS uuid) IS NULL OR p.experiment_id = :experiment)
+        ORDER BY p.experiment_id LIMIT 1
+    """, id=identifier, experiment=experiment, version=ASSESSMENT, target=TARGET)
     if row is None:
         raise missing()
     history = many(db, """

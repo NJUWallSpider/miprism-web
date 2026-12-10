@@ -37,10 +37,11 @@ if [[ -d "$previous" && "$previous" != "$destination" ]]; then
     fi
 fi
 ln -sfn "$destination" /opt/miprism-web/current
+sed -i '/^MIPRISM_API_IMAGE_TAG=/d; /^MIPRISM_UI_IMAGE_TAG=/d' /etc/miprism-web/runtime.env
 sed -i "s/^MIPRISM_IMAGE_TAG=.*/MIPRISM_IMAGE_TAG=$tag/" /etc/miprism-web/runtime.env
 /usr/local/sbin/miprism-compose config --quiet
 /usr/local/sbin/miprism-compose up -d --no-build --pull never --wait --wait-timeout 120
-for wheel in miprism-0.1.0-py3-none-any.whl miprism-0.1.1-py3-none-any.whl miprism-0.1.2-py3-none-any.whl; do
+for wheel in miprism-0.1.0-py3-none-any.whl miprism-0.1.1-py3-none-any.whl miprism-0.1.2-py3-none-any.whl miprism-0.2.0-py3-none-any.whl; do
     [[ -f "$source_dir/$wheel" ]] || continue
     /usr/local/sbin/miprism-compose exec -T caddy sh -ec '
         mkdir -p /data/runner
@@ -50,6 +51,7 @@ for wheel in miprism-0.1.0-py3-none-any.whl miprism-0.1.1-py3-none-any.whl mipri
         mv "$path.next" "$path"
     ' sh "$wheel" < "$source_dir/$wheel"
 done
+/usr/local/sbin/miprism-compose up -d --no-deps --no-build --pull never --force-recreate --wait caddy
 if [[ -s "$source_dir/backup-recipient" ]]; then
     if ! command -v age >/dev/null; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y age

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from miprism_web.auth import bearer, browser
 from miprism_web.db import json_text, many, one, query
 from miprism_web.errors import Problem, missing
-from miprism_web.ingest import accept, receipt_card, receipt_document
+from miprism_web.ingest import accept, find_receipt, receipt_card, receipt_document
 from miprism_web.settings import MAX_UPLOAD, POLICY
 
 router = APIRouter(prefix="/api/v1")
@@ -43,30 +43,32 @@ class UploadGate:
             times.append(now)
 
 
-def preflight(request: Request):
+def preflight(request: Request, media_type="application/zip", limit=MAX_UPLOAD):
     if not request.app.state.settings.uploads_enabled:
         raise Problem(503, "uploads_paused", "Contributions are temporarily paused.")
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/zip":
-        raise Problem(415, "content_type", "Send an application/zip body.")
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != media_type:
+        raise Problem(415, "content_type", f"Send an {media_type} body.")
     if request.headers.get("content-encoding", "identity").lower() != "identity":
         raise Problem(415, "content_encoding", "Send ZIP bytes using identity transfer encoding.")
     try:
         declared = int(request.headers.get("content-length", "0"))
     except ValueError as error:
         raise Problem(400, "content_length", "Invalid request length.") from error
-    if declared > MAX_UPLOAD:
-        raise Problem(413, "limit", "The compressed upload exceeds 16 MiB.")
+    if declared < 0:
+        raise Problem(400, "content_length", "Invalid request length.")
+    if declared > limit:
+        raise Problem(413, "limit", "The request exceeds the upload limit.")
 
 
-async def save_body(request: Request, path: Path):
+async def save_body(request: Request, path: Path, limit=MAX_UPLOAD):
     size = 0
     try:
         async with asyncio.timeout(45):
             with path.open("wb") as output:
                 async for chunk in request.stream():
                     size += len(chunk)
-                    if size > MAX_UPLOAD:
-                        raise Problem(413, "limit", "The compressed upload exceeds 16 MiB.")
+                    if size > limit:
+                        raise Problem(413, "limit", "The request exceeds the upload limit.")
                     output.write(chunk)
     except TimeoutError:
         raise Problem(408, "upload_timeout", "The upload did not complete in 45 seconds.") from None
@@ -147,10 +149,7 @@ async def publish_zip(
 def receipt(request: Request, bundle_id: str):
     with request.app.state.engine.connect() as db:
         owner = bearer(db, request)
-        row = one(db, """
-            SELECT r.*, e.client_id FROM receipts r JOIN experiments e ON r.experiment_id = e.id
-            WHERE r.owner_id = :owner AND r.bundle_id = :bundle
-        """, owner=owner["id"], bundle=bundle_id)
+        row = find_receipt(db, owner["id"], bundle_id)
     if row is None:
         raise missing()
     return receipt_document(row, request.app.state.settings.origin)
@@ -161,8 +160,10 @@ def receipts(request: Request):
     with request.app.state.engine.connect() as db:
         owner = browser(db, request)
         rows = many(db, """
-            SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite
+            SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite,
+                b.protocol_version, p.blobs, p.summary AS package_summary
             FROM receipts r JOIN experiments e ON r.experiment_id = e.id
+            JOIN bundles b USING (bundle_id) LEFT JOIN mbp12_packages p USING (bundle_id)
             WHERE r.owner_id = :owner ORDER BY r.received_at DESC LIMIT 200
         """, owner=owner["id"])
     return {"items": [receipt_card(row, request.app.state.settings.origin) for row in rows]}

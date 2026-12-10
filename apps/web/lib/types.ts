@@ -20,6 +20,11 @@ export interface RunSummary {
   reported_target_met: boolean | null;
   task_id: number;
   attempt_no: number;
+  profile_id?: string | null;
+  feature_id?: string | null;
+  feature_status?: string;
+  coverage?: string;
+  obs_profile?: string | null;
 }
 
 export interface RunPage {
@@ -100,10 +105,13 @@ export interface Experiment {
 }
 
 export interface ExperimentDetail extends Experiment {
-  snapshots: { bundle_id: string; published_at: string; attribution: string; runs: number; sha256: string }[];
+  snapshots: { bundle_id: string; published_at: string; attribution: string; runs: number; sha256: string; protocol_version?: string }[];
   configurations: Configuration[];
   environments: Document[];
   outcomes: Record<string, number>;
+  feature_coverage: Record<string, number>;
+  profile_coverage: Record<string, number>;
+  planned_instances: number;
 }
 
 export interface Task {
@@ -116,9 +124,11 @@ export interface Task {
 export interface Instance {
   id: string;
   name: string;
-  uncompressed_bytes: number;
+  uncompressed_bytes: number | null;
   runs: number;
   suites: string[];
+  evidence?: string;
+  feature_statuses?: string[];
 }
 
 export interface InstanceDetail extends Instance {
@@ -137,6 +147,7 @@ export interface Dataset {
   files: Record<string, string>;
   archive_sha256: string;
   withdrawn_at: string | null;
+  format?: string;
 }
 
 export interface Account {
@@ -160,4 +171,18 @@ export interface Receipt {
   accepted: { tasks: number; runs: number; environments: number };
   experiment_url: string | null;
   attribution: string;
+  protocol_version?: string;
+  package_summary?: {
+    disclosure: { features: boolean; telemetry: boolean };
+    features: Record<string, number>;
+    coverage: Record<string, number>;
+    outcomes: Record<string, number>;
+    index_bytes: number;
+    blob_bytes?: number;
+    expanded_bytes: number;
+    blobs: number;
+    sources: string[];
+    scopes: string[];
+    observation_plan: Document;
+  } | null;
 }

@@ -4,6 +4,7 @@ import { Empty, Heading, JsonBlock, Pager, Panel, Status, Tiles } from "@/compon
 import { Button } from "@/components/ui/button";
 import { detail } from "@/lib/api";
 import { day, human, number, pageNumber, solver } from "@/lib/format";
+import { coverageName } from "@/lib/observability";
 import type { ExperimentDetail, PageResult, SearchParams, Task } from "@/lib/types";
 
 export const metadata = { title: "Experiment detail" };
@@ -28,6 +29,15 @@ export default async function Experiment({ params, searchParams }: { params: Pro
     ]} />
     <p className="table-note">Attempted coverage {data.attempted}/{data.planned} tasks · Returned {data.returned}/{data.attempts} attempts ·
       Target met {data.target_met}/{data.attempts} attempts · {data.retries} retries</p>
+    <Panel title="Observation coverage">
+      <p className="table-note">L1 · {data.planned_instances} planned unique instances</p>
+      <div className="toolbar">{Object.entries(data.feature_coverage).map(([state, count]) =>
+        <span key={state} className="status neutral">{coverageName(state)} · {count}</span>)}
+        {!Object.keys(data.feature_coverage).length && <span className="muted">No published feature artifacts or declarations</span>}</div>
+      <p className="table-note">L2 · {data.attempts} published attempts</p>
+      <div className="toolbar">{Object.entries(data.profile_coverage).map(([state, count]) =>
+        <span key={state} className="status neutral">{coverageName(state)} · {count}</span>)}</div>
+    </Panel>
     <Panel title="Complete task plan">
       <div className="table-wrap"><table className="table"><thead><tr>
         <th>Task</th><th>Instance</th><th>Solver</th><th>Threads</th><th>Repetition</th><th>Attempts</th>
@@ -49,7 +59,7 @@ export default async function Experiment({ params, searchParams }: { params: Pro
       </tr></thead><tbody>{data.snapshots.map((item) => <tr key={item.bundle_id}>
         <td className="mono" title={item.bundle_id}>{item.bundle_id.slice(0, 25)}…</td><td>{item.attribution}</td><td>{item.runs}</td>
         <td>{day(item.published_at)}</td><td><Button asChild>
-          <a href={"/api/v1/bundles/" + encodeURIComponent(item.bundle_id) + "/download"}><Download size={13} />MBP ZIP</a>
+          <a href={"/api/v1/bundles/" + encodeURIComponent(item.bundle_id) + "/download"}><Download size={13} />{item.protocol_version === "1.2" ? "MBP 1.2 package" : "MBP ZIP"}</a>
         </Button></td>
       </tr>)}</tbody></table></div> : <Empty>No public snapshots.</Empty>}
     </Panel>

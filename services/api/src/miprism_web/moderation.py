@@ -8,7 +8,7 @@ from miprism_web.assessment import TARGET
 from miprism_web.auth import browser
 from miprism_web.db import many, one, query
 from miprism_web.errors import Problem, missing
-from miprism_web.ingest import receipt_card
+from miprism_web.ingest import check_catalog_identity, receipt_card
 from miprism_web.settings import ASSESSMENT
 
 router = APIRouter(prefix="/api/v1")
@@ -91,7 +91,7 @@ def refresh_summary(db):
     query(db, """
         UPDATE public_summary SET
             published_runs = totals.runs, experiments = totals.experiments,
-            instances = totals.instances, cpus = totals.cpus
+            instances = totals.instances, cpus = totals.cpus, visibility_epoch = visibility_epoch + 1
         FROM (
             SELECT count(DISTINCT observation_id) AS runs, count(DISTINCT experiment_id) AS experiments,
                 count(DISTINCT instance_id) AS instances, count(DISTINCT cpu) AS cpus
@@ -100,11 +100,33 @@ def refresh_summary(db):
     """)
 
 
+def refresh_profile_rows(db, receipt):
+    query(db, """
+        DELETE FROM public_profile_rows WHERE profile_id IN (
+            SELECT profile_id FROM receipt_profiles WHERE receipt_id = :receipt
+        )
+    """, receipt=receipt)
+    query(db, """
+        INSERT INTO public_profile_rows (profile_id,receipt_id,bundle_id,activated_at,feature_id,feature_status)
+        SELECT DISTINCT ON (a.profile_id) a.profile_id,a.receipt_id,a.bundle_id,
+            min(a.published_at) OVER (PARTITION BY a.profile_id),f.feature_id,f.status
+        FROM receipt_profiles changed JOIN approved_profile_receipts a ON a.profile_id = changed.profile_id
+        JOIN run_profiles p ON p.id = a.profile_id
+        JOIN runs r ON r.experiment_id = p.experiment_id AND r.run_id = p.run_id
+        JOIN tasks t ON t.experiment_id = r.experiment_id AND t.task_id = r.task_id
+        LEFT JOIN approved_feature_receipts f ON f.receipt_id = a.receipt_id AND f.instance_id = t.instance_id
+        WHERE changed.receipt_id = :receipt
+        ORDER BY a.profile_id,a.published_at DESC,a.receipt_id
+    """, receipt=receipt)
+
+
 def change_state(db, identifier, account, state, reason, *, owner_only=False):
     visibility_lock(db)
     row = one(db, """
-        SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite
+        SELECT r.*, e.client_id, e.payload->>'label' AS label, e.payload->'custom_suite' AS custom_suite,
+            b.protocol_version, p.blobs, p.summary AS package_summary
         FROM receipts r JOIN experiments e ON e.id = r.experiment_id
+        JOIN bundles b USING (bundle_id) LEFT JOIN mbp12_packages p USING (bundle_id)
         WHERE r.id = :id FOR UPDATE OF r
     """, id=identifier)
     if row is None or (owner_only and row["owner_id"] != account):
@@ -134,16 +156,19 @@ def change_state(db, identifier, account, state, reason, *, owner_only=False):
         WHERE id = :id RETURNING *
     """, state=state, id=identifier)
     if state == "published":
+        check_catalog_identity(db, row["experiment_id"])
         activate(db, identifier)
+        refresh_profile_rows(db, identifier)
         refresh_summary(db)
     elif old == "published":
         deactivate(db, identifier)
+        refresh_profile_rows(db, identifier)
         refresh_summary(db)
     query(db, """
         INSERT INTO moderation_events (id, receipt_id, actor_id, state, reason)
         VALUES (:id, :receipt, :actor, :state, :reason)
     """, id=uuid4(), receipt=identifier, actor=account, state=state, reason=reason)
-    return {**updated, "client_id": row["client_id"], "label": row["label"], "custom_suite": row["custom_suite"]}
+    return {**row, **updated}
 
 
 class Review(BaseModel):
@@ -156,7 +181,8 @@ def queue(request: Request, state: State = "pending_review"):
     with request.app.state.engine.connect() as db:
         browser(db, request, admin=True)
         rows = many(db, """
-            SELECT r.*, e.client_id, e.payload->>'label' AS label, a.manifest,
+            SELECT r.*, e.client_id, e.payload->>'label' AS label, b.manifest,
+                b.protocol_version, p.blobs, p.summary AS package_summary,
                 e.payload->'custom_suite' AS custom_suite,
                 EXISTS (
                     SELECT 1 FROM experiments other
@@ -180,7 +206,7 @@ def queue(request: Request, state: State = "pending_review"):
                         'created_at', m.created_at) ORDER BY m.created_at)
                  FROM moderation_events m WHERE m.receipt_id = r.id) AS history
             FROM receipts r JOIN experiments e ON e.id = r.experiment_id
-            JOIN archives a ON a.bundle_id = r.bundle_id
+            JOIN bundles b USING (bundle_id) LEFT JOIN mbp12_packages p USING (bundle_id)
             WHERE r.state = :state ORDER BY r.received_at DESC LIMIT 100
         """, state=state)
     return {"items": [

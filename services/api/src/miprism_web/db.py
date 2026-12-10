@@ -14,7 +14,7 @@ def connect(settings: Settings) -> Engine:
         pool_size=12,
         max_overflow=12,
         pool_timeout=10,
-        connect_args={"options": "-c statement_timeout=25000 -c timezone=UTC"},
+        connect_args={"options": "-c statement_timeout=25000 -c timezone=UTC -c jit=off"},
     )
 
 
